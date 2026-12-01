@@ -59,10 +59,27 @@ builder.Services.AddRateLimiter(options =>
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        var policy = context.HttpContext.GetEndpoint()?.Metadata
+            .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
+        var message = policy == RateLimitPolicies.WaitlistExists
+            ? "Too many requests. Please try again later."
+            : "Too many signup attempts. Please try again later.";
         await context.HttpContext.Response.WriteAsJsonAsync(
-            ApiResponse.FailureResponse("Too many signup attempts. Please try again later."),
+            ApiResponse.FailureResponse(message),
             cancellationToken);
     };
+
+    // Strict per-IP limit on the email lookup so it cannot be used to enumerate signups.
+    options.AddPolicy(RateLimitPolicies.WaitlistExists, context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = RateLimitPolicies.WaitlistExistsPermitLimit,
+                Window = TimeSpan.FromMinutes(RateLimitPolicies.WaitlistExistsWindowMinutes),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 
     options.AddPolicy(RateLimitPolicies.WaitlistSignup, context =>
         RateLimitPartition.GetFixedWindowLimiter(

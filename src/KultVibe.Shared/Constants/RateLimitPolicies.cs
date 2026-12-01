@@ -4,4 +4,16 @@ public static class RateLimitPolicies
 {
     /// <summary>Applied to POST /api/waitlist. Master Plan 2.2: 429 after repeated signup attempts.</summary>
     public const string WaitlistSignup = "waitlist-signup";
+
+    /// <summary>
+    /// Applied to GET /api/waitlist/exists/{email}. Strict per-IP limit so the endpoint
+    /// cannot be used to enumerate which emails are on the waitlist.
+    /// </summary>
+    public const string WaitlistExists = "waitlist-exists";
+
+    /// <summary>Requests allowed per IP per window on the exists endpoint.</summary>
+    public const int WaitlistExistsPermitLimit = 5;
+
+    /// <summary>Window length, in minutes, for the exists endpoint limit.</summary>
+    public const int WaitlistExistsWindowMinutes = 15;
 }
