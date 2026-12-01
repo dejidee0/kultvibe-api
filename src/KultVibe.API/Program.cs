@@ -32,6 +32,15 @@ var allowedOrigins = builder.Configuration["CORS:AllowedOrigins"]?
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
     ?? Array.Empty<string>();
 
+// Never fall back to "any origin" in Production: refuse to start instead.
+if (builder.Environment.IsProduction() && allowedOrigins.Length == 0)
+{
+    throw new InvalidOperationException(
+        "CORS:AllowedOrigins is empty. Production requires at least one allowed origin " +
+        "(comma-separated, e.g. https://www.kultvibe.com). Set it in appsettings.Production.json " +
+        "or the CORS__AllowedOrigins environment variable.");
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(corsPolicyName, policy =>
@@ -45,7 +54,7 @@ builder.Services.AddCors(options =>
         }
         else
         {
-            // No origins configured (e.g. first local run) - fall back to permissive dev-only policy.
+            // No origins configured outside Production (e.g. first local run): permissive dev-only policy.
             policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod();
         }
     });
@@ -59,10 +68,27 @@ builder.Services.AddRateLimiter(options =>
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        var policy = context.HttpContext.GetEndpoint()?.Metadata
+            .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
+        var message = policy == RateLimitPolicies.WaitlistExists
+            ? "Too many requests. Please try again later."
+            : "Too many signup attempts. Please try again later.";
         await context.HttpContext.Response.WriteAsJsonAsync(
-            ApiResponse.FailureResponse("Too many signup attempts. Please try again later."),
+            ApiResponse.FailureResponse(message),
             cancellationToken);
     };
+
+    // Strict per-IP limit on the email lookup so it cannot be used to enumerate signups.
+    options.AddPolicy(RateLimitPolicies.WaitlistExists, context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = RateLimitPolicies.WaitlistExistsPermitLimit,
+                Window = TimeSpan.FromMinutes(RateLimitPolicies.WaitlistExistsWindowMinutes),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 
     options.AddPolicy(RateLimitPolicies.WaitlistSignup, context =>
         RateLimitPartition.GetFixedWindowLimiter(
