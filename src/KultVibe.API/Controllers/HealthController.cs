@@ -20,4 +20,9 @@ public class HealthController : ControllerBase
             timestamp = DateTime.UtcNow
         }));
     }
+
+    /// <summary>Same check for uptime monitors that send HEAD: 200 with no body.</summary>
+    [HttpHead]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public IActionResult Head() => Ok();
 }
