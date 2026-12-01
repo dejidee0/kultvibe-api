@@ -9,7 +9,7 @@ namespace KultVibe.API.Controllers;
 [AllowAnonymous]
 public class HealthController : ControllerBase
 {
-    /// <summary>Health check. Railway polls this to determine container liveness.</summary>
+    /// <summary>Health check for uptime monitoring and post-deploy verification.</summary>
     [HttpGet]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
     public IActionResult Get()

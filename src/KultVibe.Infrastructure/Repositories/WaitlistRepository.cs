@@ -18,9 +18,6 @@ public class WaitlistRepository : IWaitlistRepository
         _db = db;
     }
 
-    public Task<WaitlistEntry?> GetByEmailAsync(string email, CancellationToken ct = default)
-        => _db.WaitlistEntries.FirstOrDefaultAsync(w => w.Email == email, ct);
-
     public Task<WaitlistEntry?> GetByIdAsync(Guid id, CancellationToken ct = default)
         => _db.WaitlistEntries.FirstOrDefaultAsync(w => w.Id == id, ct);
 
