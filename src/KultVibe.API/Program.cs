@@ -32,6 +32,15 @@ var allowedOrigins = builder.Configuration["CORS:AllowedOrigins"]?
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
     ?? Array.Empty<string>();
 
+// Never fall back to "any origin" in Production: refuse to start instead.
+if (builder.Environment.IsProduction() && allowedOrigins.Length == 0)
+{
+    throw new InvalidOperationException(
+        "CORS:AllowedOrigins is empty. Production requires at least one allowed origin " +
+        "(comma-separated, e.g. https://www.kultvibe.com). Set it in appsettings.Production.json " +
+        "or the CORS__AllowedOrigins environment variable.");
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(corsPolicyName, policy =>
@@ -45,7 +54,7 @@ builder.Services.AddCors(options =>
         }
         else
         {
-            // No origins configured (e.g. first local run) - fall back to permissive dev-only policy.
+            // No origins configured outside Production (e.g. first local run): permissive dev-only policy.
             policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod();
         }
     });
