@@ -1,0 +1,100 @@
+namespace KultVibe.Application.Identity;
+
+/// <summary>POST /api/auth/register. Handle, user type and company can also be set later in onboarding.</summary>
+public sealed class RegisterRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Password { get; init; } = string.Empty;
+    public string? Handle { get; init; }
+    /// <summary>Gamer, Creator or Brand. Missing means Gamer.</summary>
+    public string? UserType { get; init; }
+    /// <summary>Required when UserType is Brand.</summary>
+    public string? CompanyName { get; init; }
+    public string[]? Interests { get; init; }
+}
+
+public sealed class VerifyOtpRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Code { get; init; } = string.Empty;
+}
+
+public sealed class ResendOtpRequest
+{
+    public string Email { get; init; } = string.Empty;
+}
+
+public sealed class LoginRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Password { get; init; } = string.Empty;
+}
+
+public sealed class ForgotPasswordRequest
+{
+    public string Email { get; init; } = string.Empty;
+}
+
+public sealed class ResetPasswordRequest
+{
+    public string Email { get; init; } = string.Empty;
+    public string Code { get; init; } = string.Empty;
+    public string NewPassword { get; init; } = string.Empty;
+}
+
+/// <summary>PATCH /api/users/me. Every field is optional; only sent fields change.</summary>
+public sealed class UpdateProfileRequest
+{
+    public string? Handle { get; init; }
+    public string? UserType { get; init; }
+    public string? CompanyName { get; init; }
+    public string[]? Games { get; init; }
+    public string? City { get; init; }
+    public string[]? Interests { get; init; }
+    /// <summary>True on the last onboarding step.</summary>
+    public bool? CompleteOnboarding { get; init; }
+}
+
+public sealed class OAuthExchangeRequest
+{
+    public string Code { get; init; } = string.Empty;
+}
+
+public sealed class BootstrapAdminRequest
+{
+    public string Email { get; init; } = string.Empty;
+}
+
+/// <summary>The signed-in user, as returned by /api/auth/me and every sign-in endpoint.</summary>
+public sealed class UserDto
+{
+    public Guid Id { get; init; }
+    public string Email { get; init; } = string.Empty;
+    public string? Handle { get; init; }
+    public string UserType { get; init; } = string.Empty;
+    public string? CompanyName { get; init; }
+    public string[] Roles { get; init; } = Array.Empty<string>();
+    public string[] Interests { get; init; } = Array.Empty<string>();
+    public string[] Games { get; init; } = Array.Empty<string>();
+    public string? City { get; init; }
+    public bool EmailVerified { get; init; }
+    public bool Onboarded { get; init; }
+    public DateTime CreatedAt { get; init; }
+}
+
+/// <summary>Body of a successful sign-in. The refresh token is never in a body: it is an HttpOnly cookie.</summary>
+public sealed class AuthResponse
+{
+    public string AccessToken { get; init; } = string.Empty;
+    public DateTime AccessTokenExpiresAt { get; init; }
+    public UserDto User { get; init; } = new();
+}
+
+/// <summary>Internal result: the response body plus the refresh token the controller puts in the cookie.</summary>
+public sealed record AuthSession(AuthResponse Response, string RefreshToken, DateTime RefreshTokenExpiresAt);
+
+/// <summary>Body for endpoints that deliberately say the same thing whatever happened.</summary>
+public sealed class GenericAuthMessage
+{
+    public string Message { get; init; } = string.Empty;
+}

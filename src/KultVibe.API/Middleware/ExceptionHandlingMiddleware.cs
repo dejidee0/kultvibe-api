@@ -53,6 +53,16 @@ public class ExceptionHandlingMiddleware
             BusinessRuleException ex =>
                 (HttpStatusCode.UnprocessableEntity, ApiResponse.FailureResponse(ex.Message)),
 
+            UnauthorizedException ex =>
+                (HttpStatusCode.Unauthorized, ApiResponse.FailureResponse(ex.Message)),
+
+            // The code (e.g. "EmailNotVerified") lets the frontend route without parsing the message.
+            ForbiddenException ex =>
+                (HttpStatusCode.Forbidden, ApiResponse.FailureResponse(ex.Message, ex.Code is null ? null : new List<string> { ex.Code })),
+
+            TooManyRequestsException ex =>
+                (HttpStatusCode.TooManyRequests, ApiResponse.FailureResponse(ex.Message)),
+
             _ => (HttpStatusCode.InternalServerError, ApiResponse.FailureResponse("An unexpected error occurred"))
         };
 

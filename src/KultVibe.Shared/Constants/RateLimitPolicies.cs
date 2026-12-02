@@ -16,4 +16,11 @@ public static class RateLimitPolicies
 
     /// <summary>Window length, in minutes, for the exists endpoint limit.</summary>
     public const int WaitlistExistsWindowMinutes = 15;
+
+    // Identity module: per-IP limits. Per-email limits live in the auth service.
+    public const string AuthRegister = "auth-register";
+    public const string AuthOtp = "auth-otp";
+    public const string AuthLogin = "auth-login";
+    public const string AuthPassword = "auth-password";
+    public const string AuthSession = "auth-session";
 }
