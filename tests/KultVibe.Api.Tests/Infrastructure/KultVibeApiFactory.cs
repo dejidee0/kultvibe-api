@@ -1,6 +1,12 @@
+using System.Collections.Concurrent;
+using System.Net;
+using KultVibe.Application.Identity;
 using KultVibe.Application.Interfaces;
+using KultVibe.Domain.Identity;
 using KultVibe.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -12,10 +18,13 @@ namespace KultVibe.Api.Tests.Infrastructure;
 /// Never points at a remote database: the connection string is built here, and the
 /// "Testing" environment means appsettings.Production.json and user-secrets are not loaded.
 /// Each factory gets its own database (and its own rate-limiter state) and drops it on dispose.
+/// Accounts are switched on; email is captured, never sent.
 /// </summary>
-public sealed class KultVibeApiFactory : WebApplicationFactory<Program>
+public class KultVibeApiFactory : WebApplicationFactory<Program>
 {
     public const string Environment = "Testing";
+    public const string TestIpHeader = "X-Test-Client-IP";
+    public const string TestJwtSecret = "test-only-secret-that-is-long-enough-0123456789";
 
     /// <summary>
     /// Local SQL Server. Override with KULTVIBE_TEST_SQLSERVER (e.g. a Docker container on
@@ -28,8 +37,13 @@ public sealed class KultVibeApiFactory : WebApplicationFactory<Program>
     public string DatabaseName { get; } = $"KultVibeTests_{Guid.NewGuid():N}";
 
     public FakeEmailService Email { get; } = new();
+    public FakeAuthEmailSender AuthEmail { get; } = new();
+    public ShiftableClock Clock { get; } = new();
 
     public string ConnectionString => $"{ServerConnection};Database={DatabaseName}";
+
+    /// <summary>Extra settings for subclasses (e.g. OAuth switched on).</summary>
+    protected virtual IDictionary<string, string?> Settings => new Dictionary<string, string?>();
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -39,14 +53,33 @@ public sealed class KultVibeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Admin:Username", "test-admin");
         builder.UseSetting("Admin:Password", "test-password");
         builder.UseSetting("Swagger:Enabled", "false");
+        builder.UseSetting("Features:AccountsOpen", "true");
+        builder.UseSetting("Jwt:Secret", TestJwtSecret);
+        foreach (var (key, value) in Settings) builder.UseSetting(key, value);
 
         builder.ConfigureServices(services =>
         {
             // Never call Brevo from tests.
             services.RemoveAll<IEmailService>();
             services.AddSingleton<IEmailService>(Email);
+            services.RemoveAll<IAuthEmailSender>();
+            services.AddSingleton<IAuthEmailSender>(AuthEmail);
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(Clock);
+            // Lets each test act from its own IP so per-IP rate limits do not leak between tests.
+            services.AddSingleton<IStartupFilter, TestClientIpStartupFilter>();
         });
     }
+
+    /// <summary>An HTTPS client (so the Secure refresh cookie is kept) acting from a unique IP.</summary>
+    public HttpClient CreateHttpsClient(string? ip = null, bool handleCookies = true)
+    {
+        var client = CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), HandleCookies = handleCookies });
+        client.DefaultRequestHeaders.Add(TestIpHeader, ip ?? RandomIp());
+        return client;
+    }
+
+    public static string RandomIp() => $"10.{Random.Shared.Next(256)}.{Random.Shared.Next(256)}.{Random.Shared.Next(1, 255)}";
 
     protected override void Dispose(bool disposing)
     {
@@ -66,6 +99,20 @@ public sealed class KultVibeApiFactory : WebApplicationFactory<Program>
     }
 }
 
+internal sealed class TestClientIpStartupFilter : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, nextMiddleware) =>
+        {
+            if (context.Request.Headers.TryGetValue(KultVibeApiFactory.TestIpHeader, out var ip) && IPAddress.TryParse(ip, out var address))
+                context.Connection.RemoteIpAddress = address;
+            await nextMiddleware();
+        });
+        next(app);
+    };
+}
+
 public sealed class FakeEmailService : IEmailService
 {
     private readonly List<string> _sent = new();
@@ -77,5 +124,38 @@ public sealed class FakeEmailService : IEmailService
         if (Fail) throw new InvalidOperationException("Email provider unavailable (test)");
         lock (_sent) _sent.Add(toEmail);
         return Task.CompletedTask;
+    }
+}
+
+/// <summary>Real time plus an offset that tests can only move forward (expiry tests).</summary>
+public sealed class ShiftableClock : TimeProvider
+{
+    private TimeSpan _offset;
+    public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + _offset;
+    public void Advance(TimeSpan by) => _offset += by;
+}
+
+/// <summary>Captures one-time codes so tests can read them like a user reading their inbox.</summary>
+public sealed class FakeAuthEmailSender : IAuthEmailSender
+{
+    private readonly ConcurrentDictionary<string, List<(OtpPurpose Purpose, string Code)>> _codes = new();
+
+    public Task SendOtpAsync(string toEmail, string? handle, string code, OtpPurpose purpose, CancellationToken ct = default)
+    {
+        var list = _codes.GetOrAdd(toEmail, _ => new List<(OtpPurpose, string)>());
+        lock (list) list.Add((purpose, code));
+        return Task.CompletedTask;
+    }
+
+    public string? LatestCode(string email, OtpPurpose purpose = OtpPurpose.VerifyEmail)
+    {
+        if (!_codes.TryGetValue(email.ToLowerInvariant(), out var list)) return null;
+        lock (list) return list.LastOrDefault(c => c.Purpose == purpose).Code;
+    }
+
+    public int Count(string email, OtpPurpose purpose = OtpPurpose.VerifyEmail)
+    {
+        if (!_codes.TryGetValue(email.ToLowerInvariant(), out var list)) return 0;
+        lock (list) return list.Count(c => c.Purpose == purpose);
     }
 }
