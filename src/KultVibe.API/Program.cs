@@ -17,14 +17,8 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 
-// ---- Admin Basic Auth (Phase 1 only - replaced by JWT/Role=Admin in Phase 2) ----
-builder.Services.Configure<AdminBasicAuthOptions>(
-    AdminBasicAuthHandler.SchemeName,
-    builder.Configuration.GetSection(AdminBasicAuthOptions.SectionName));
-builder.Services
-    .AddAuthentication(AdminBasicAuthHandler.SchemeName)
-    .AddScheme<AdminBasicAuthOptions, AdminBasicAuthHandler>(AdminBasicAuthHandler.SchemeName, _ => { });
-builder.Services.AddAuthorization();
+// ---- Identity module: JWT bearer, Admin policy (Basic only until the first admin exists), auth rate limits ----
+builder.AddIdentityModule();
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
@@ -70,9 +64,9 @@ builder.Services.AddRateLimiter(options =>
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         var policy = context.HttpContext.GetEndpoint()?.Metadata
             .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
-        var message = policy == RateLimitPolicies.WaitlistExists
-            ? "Too many requests. Please try again later."
-            : "Too many signup attempts. Please try again later.";
+        var message = policy == RateLimitPolicies.WaitlistSignup
+            ? "Too many signup attempts. Please try again later."
+            : "Too many requests. Please try again later.";
         await context.HttpContext.Response.WriteAsJsonAsync(
             ApiResponse.FailureResponse(message),
             cancellationToken);
@@ -112,7 +106,7 @@ builder.Services.AddSwaggerGen(c =>
     {
         Title = "KultVibe API",
         Version = "v1",
-        Description = "Africa's competitive creator platform - Phase 1: Public Platform + Waitlist"
+        Description = "Africa's competitive creator platform - waitlist and accounts"
     });
 
     c.AddSecurityDefinition("basic", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
@@ -121,11 +115,23 @@ builder.Services.AddSwaggerGen(c =>
         Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
         Scheme = "basic",
         In = Microsoft.OpenApi.Models.ParameterLocation.Header,
-        Description = "Basic auth for /api/admin/* endpoints (Phase 1 only)"
+        Description = "Admin endpoints only until the first admin account exists"
+    });
+    c.AddSecurityDefinition("bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+        Description = "15-minute access token from /api/auth/login, /verify-otp or /refresh"
     });
 });
 
 var app = builder.Build();
+
+// Fail before touching the database if accounts are open without a signing secret.
+app.ValidateIdentityConfiguration();
 
 // ---- Apply pending EF Core migrations on startup ----
 using (var scope = app.Services.CreateScope())

@@ -1,5 +1,6 @@
 using KultVibe.Domain.Common;
 using KultVibe.Domain.Entities;
+using KultVibe.Domain.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace KultVibe.Infrastructure.Persistence;
@@ -10,7 +11,14 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<WaitlistEntry> WaitlistEntries => Set<WaitlistEntry>();
 
-    // Phase 2+: Users, RefreshTokens, OtpCodes, ...
+    // Identity module (Phase 2)
+    public DbSet<User> Users => Set<User>();
+    public DbSet<UserRole> UserRoles => Set<UserRole>();
+    public DbSet<OtpCode> OtpCodes => Set<OtpCode>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<ExternalLogin> ExternalLogins => Set<ExternalLogin>();
+    public DbSet<OAuthFlow> OAuthFlows => Set<OAuthFlow>();
+
     // Phase 3+: Tournaments, Matches, Transactions, ...
     // Each phase adds its DbSets here plus a matching IEntityTypeConfiguration in Persistence/Configurations.
 
