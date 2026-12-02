@@ -9,9 +9,9 @@ namespace KultVibe.API.Auth;
 
 /// <summary>
 /// "Basic" authentication scheme for the /api/admin endpoints in Phase 1.
-/// Compares against Admin__Username / Admin__Password, not a database - there is no
-/// Users table yet. Superseded by JWT + Role=Admin in Phase 2 (see class doc on
-/// AdminBasicAuthOptions).
+/// Compares against Admin__Username / Admin__Password. Accepted by the Admin policy only
+/// while no user has the Admin role (see AdminAuthorizationHandler); after that, admins
+/// sign in with their account and a JWT.
 /// </summary>
 public class AdminBasicAuthHandler : AuthenticationHandler<AdminBasicAuthOptions>
 {
@@ -70,9 +70,13 @@ public class AdminBasicAuthHandler : AuthenticationHandler<AdminBasicAuthOptions
 
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
+        if (Response.HasStarted) return Task.CompletedTask;
         Response.Headers.WWWAuthenticate = "Basic realm=\"KultVibe Admin\"";
         return base.HandleChallengeAsync(properties);
     }
+
+    protected override Task HandleForbiddenAsync(AuthenticationProperties properties)
+        => Response.HasStarted ? Task.CompletedTask : base.HandleForbiddenAsync(properties);
 
     /// <summary>Constant-time string comparison to avoid timing side-channels on credential checks.</summary>
     private static bool CryptographicEquals(string a, string b)
