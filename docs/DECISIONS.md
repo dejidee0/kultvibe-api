@@ -19,3 +19,9 @@
 - 2026-11-07: Waitlist signup asks who the person is. Missing userType defaults to Gamer; primaryGame and companyName are optional except companyName is required for Brand. Interest votes are Music, Tech and Lifestyle, normalized and de-duplicated. PrimaryVertical is deprecated and optional; enum values and existing data remain intact for older clients.
 - 2026-11-07: Apply the additive AddWaitlistUserTypes migration before deploying the new API. A SQL Gamer default and nullable profile columns preserve compatibility with the previously deployed inserts. Admin summary is protected by the existing named AdminBasic scheme.
 - 2026-11-07: Planned later, not built in Phase 1: Brand authorization role in Phase 2/5; brand deals open to any streamer who meets the creator thresholds; CTF, hackathons and tech profiles in the post-launch backlog; leaderboard filtering by game; Streams.Category as the content tag system.
+
+- 2026-12-02: Accounts ship closed: Features:AccountsOpen (default false) makes every account endpoint answer 404, so deploying Phase 2 does not open public registration. With accounts closed a missing Jwt:Secret is tolerated; with accounts open it stops startup.
+- 2026-12-02: Password rule is minimum length 8 only (TDD 9); the register board's "one number" hint was changed to match.
+- 2026-12-02: Refresh token cookie is SameSite=Lax, Path=/api/auth; refresh and logout also need an X-KV-Client header. OAuth exchange sets the cookie (rather than the callback) so the session is created by a POST.
+- 2026-12-02: Admin endpoints accept Basic auth only until the first user has the Admin role (POST /api/admin/bootstrap); after that, Admin JWTs only.
+- 2026-12-02: Register returns the same 202 for new and existing emails; an unverified account can be re-registered (the inbox owner finishes verification).

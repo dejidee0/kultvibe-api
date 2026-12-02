@@ -1,12 +1,14 @@
 # KultVibe backend status
 
-Updated: 2026-11-07
+Updated: 2026-12-02
 
-Current phase: Phase 1, waitlist.
+Current phase: Phase 1 live (waitlist); Phase 2 accounts built and switched off (see [ACCOUNTS.md](ACCOUNTS.md)).
 
 Backend is live at https://api.kultvibe.com; see the live deployment details below.
 
 ## Done
+
+- 2026-12-02: Identity module: Users, UserRoles, OTP codes, rotating refresh tokens, Google/Discord behind flags, Admin role replacing Basic auth after bootstrap. Additive migration AddIdentity. 85 automated tests. Accounts stay closed until Features:AccountsOpen is true.
 
 - Clean Architecture layers: API, Application, Domain, Infrastructure, Shared.
 - Waitlist signup, count, existence lookup, and Basic-authenticated admin list/delete/summary endpoints.
