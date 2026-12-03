@@ -9,6 +9,8 @@ public interface IIdentityRepository
     Task<User?> FindUserByIdAsync(Guid id, CancellationToken ct = default);
     Task<bool> HandleTakenAsync(string handleNormalized, Guid? exceptUserId, CancellationToken ct = default);
     Task<bool> AnyAdminAsync(CancellationToken ct = default);
+    /// <summary>Whether another live account already verified this number.</summary>
+    Task<bool> PhoneTakenAsync(string phone234, Guid exceptUserId, CancellationToken ct = default);
     void AddUser(User user);
 
     void AddOtp(OtpCode code);
@@ -82,4 +84,6 @@ public sealed class AccountFeatures
     public bool AccountsOpen { get; set; }
     public bool OAuthGoogle { get; set; }
     public bool OAuthDiscord { get; set; }
+    /// <summary>Off in production until the Termii sender ID is approved. While off, "verified" means email verified.</summary>
+    public bool PhoneVerification { get; set; }
 }

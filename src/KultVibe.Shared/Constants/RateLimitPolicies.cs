@@ -23,4 +23,11 @@ public static class RateLimitPolicies
     public const string AuthLogin = "auth-login";
     public const string AuthPassword = "auth-password";
     public const string AuthSession = "auth-session";
+
+    // Phase 2 modules (Prompt 3): per-IP limits.
+    public const string Search = "search";
+    public const string PhoneOtp = "phone-otp";
+    public const string Webhook = "webhook";
+    public const string UserWrite = "user-write";
+    public const string PublicRead = "public-read";
 }

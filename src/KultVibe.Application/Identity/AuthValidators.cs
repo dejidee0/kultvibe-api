@@ -55,6 +55,8 @@ public sealed class RegisterRequestValidator : AbstractValidator<RegisterRequest
             .When(x => AuthRules.IsBrand(x.UserType));
         RuleFor(x => x.CompanyName).MaximumLength(150);
         RuleFor(x => x.Interests).ValidInterests();
+        RuleFor(x => x.ReferralCode).MaximumLength(40);
+        RuleFor(x => x.Source).MaximumLength(50);
     }
 }
 
@@ -106,7 +108,14 @@ public sealed class UpdateProfileRequestValidator : AbstractValidator<UpdateProf
         RuleFor(x => x.Games)
             .Must(g => g is null || (g.Length <= 10 && g.All(v => !string.IsNullOrWhiteSpace(v) && v.Trim().Length <= 40)))
             .WithMessage("Games must be at most 10 names of 40 characters or fewer");
-        RuleFor(x => x.City).MaximumLength(80);
+        RuleFor(x => x.City)
+            .Must(c => string.IsNullOrWhiteSpace(c) || KultVibe.Domain.Profiles.ProfileValues.Canonical(c, KultVibe.Domain.Profiles.ProfileValues.Cities) is not null)
+            .WithMessage("City must be Lagos, Abuja, Port Harcourt, Ibadan or Other");
+        RuleFor(x => x.Region)
+            .Must(c => string.IsNullOrWhiteSpace(c) || KultVibe.Domain.Profiles.ProfileValues.Canonical(c, KultVibe.Domain.Profiles.ProfileValues.Regions) is not null)
+            .WithMessage("Region must be one of the six zones");
+        RuleFor(x => x.Bio).MaximumLength(280).WithMessage("Bio must be 280 characters or fewer");
+        RuleFor(x => x.MainGame).MaximumLength(40).WithMessage("Main game must be 40 characters or fewer");
         RuleFor(x => x.Interests).ValidInterests();
     }
 }

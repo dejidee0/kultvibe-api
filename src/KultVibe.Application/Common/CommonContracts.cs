@@ -1,0 +1,54 @@
+namespace KultVibe.Application.Common;
+
+/// <summary>Handles one kind of domain event in-process, after the change that raised it is saved.</summary>
+public interface IDomainEventHandler<in TEvent>
+{
+    Task HandleAsync(TEvent domainEvent, CancellationToken ct = default);
+}
+
+public interface IDomainEvents
+{
+    /// <summary>Runs every handler; a failing handler is logged and never undoes the saved change.</summary>
+    Task PublishAsync<TEvent>(TEvent domainEvent, CancellationToken ct = default);
+}
+
+/// <summary>Pushes to a signed-in user's SignalR group (user:{id}) only.</summary>
+public interface IRealtimePublisher
+{
+    public const string NotificationReceived = "NotificationReceived";
+    public const string MatchConfirmed = "MatchConfirmed";
+
+    Task ToUserAsync(Guid userId, string method, object payload, CancellationToken ct = default);
+}
+
+/// <summary>Adds an audit row to the current unit of work; it is saved with the action it records.</summary>
+public interface IAuditTrail
+{
+    void Record(Guid? actorUserId, string action, string entityType, string? entityId, object? details = null, string? ip = null);
+}
+
+/// <summary>Plain transactional emails (match results, tournament reminders).</summary>
+public interface INotificationEmailSender
+{
+    Task SendAsync(string toEmail, string? toName, string subject, string title, string body, string? link, CancellationToken ct = default);
+}
+
+public sealed record SmsSendResult(bool Accepted, string? MessageId);
+
+/// <summary>Sends one SMS. Implementations never log the message text or the full number.</summary>
+public interface ISmsSender
+{
+    Task<SmsSendResult> SendAsync(string phone234, string message, CancellationToken ct = default);
+}
+
+/// <summary>Who is calling an admin endpoint, for the audit log.</summary>
+public sealed record AdminActor(Guid? UserId, string? Ip);
+
+public sealed class PageQuery
+{
+    public int Page { get; init; } = 1;
+    public int PageSize { get; init; } = 20;
+
+    public (int Page, int PageSize) Normalised(int max = 50)
+        => (Math.Max(1, Page), Math.Clamp(PageSize, 1, max));
+}

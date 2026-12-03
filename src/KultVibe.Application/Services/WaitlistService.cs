@@ -5,6 +5,7 @@ using KultVibe.Domain.Common;
 using KultVibe.Domain.Entities;
 using KultVibe.Domain.Enums;
 using KultVibe.Domain.Exceptions;
+using KultVibe.Domain.Profiles;
 using KultVibe.Shared.Wrappers;
 using Microsoft.Extensions.Logging;
 using ValidationException = KultVibe.Domain.Exceptions.ValidationException;
@@ -54,8 +55,15 @@ public sealed class WaitlistService : IWaitlistService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
+        var referral = string.IsNullOrWhiteSpace(request.ReferralCode) ? null : request.ReferralCode.Trim();
+        var isMemberCode = referral is not null && await _repository.IsMemberReferralCodeAsync(ReferralCodes.Normalise(referral), ct);
+        string ownCode;
+        do { ownCode = ReferralCodes.Generate(); } while (await _repository.ReferralCodeInUseAsync(ownCode, ct));
+
         var entry = new WaitlistEntry
         {
+            Source = ReferralCodes.DeriveSource(request.Source, referral, isMemberCode),
+            OwnReferralCode = ownCode,
             FullName = request.FullName.Trim(),
             Email = normalizedEmail,
             GamerTag = string.IsNullOrWhiteSpace(request.GamerTag) ? null : request.GamerTag.Trim(),
@@ -66,7 +74,7 @@ public sealed class WaitlistService : IWaitlistService
             PrimaryVertical = request.PrimaryVertical is null
                 ? null
                 : Enum.Parse<Vertical>(request.PrimaryVertical.Trim(), ignoreCase: true),
-            ReferralCode = string.IsNullOrWhiteSpace(request.ReferralCode) ? null : request.ReferralCode.Trim()
+            ReferralCode = referral is null ? null : isMemberCode ? ReferralCodes.Normalise(referral) : referral
         };
 
         await _repository.AddAsync(entry, ct);
@@ -88,7 +96,8 @@ public sealed class WaitlistService : IWaitlistService
         {
             Id = entry.Id,
             Email = entry.Email,
-            Message = "You're on the list! Check your email for confirmation."
+            Message = "You're on the list! Check your email for confirmation.",
+            ReferralCode = entry.OwnReferralCode
         };
     }
 
@@ -153,6 +162,8 @@ public sealed class WaitlistService : IWaitlistService
                     ?? Array.Empty<string>(),
                 PrimaryVertical = e.PrimaryVertical?.ToString(),
                 ReferralCode = e.ReferralCode,
+                Source = e.Source,
+                OwnReferralCode = e.OwnReferralCode,
                 ConfirmationEmailSent = e.ConfirmationEmailSent,
                 CreatedAt = e.CreatedAt
             }).ToList()

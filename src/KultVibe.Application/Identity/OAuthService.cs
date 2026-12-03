@@ -53,6 +53,7 @@ public interface IOAuthService
 public sealed class OAuthService : IOAuthService
 {
     private readonly IIdentityRepository _repo;
+    private readonly KultVibe.Application.Admin.IAccountLifecycle _lifecycle;
     private readonly ISecretGenerator _secrets;
     private readonly IAuthService _auth;
     private readonly IEnumerable<IOAuthProviderClient> _clients;
@@ -62,8 +63,10 @@ public sealed class OAuthService : IOAuthService
     private readonly ILogger<OAuthService> _logger;
 
     public OAuthService(IIdentityRepository repo, ISecretGenerator secrets, IAuthService auth, IEnumerable<IOAuthProviderClient> clients,
-        IOptions<AccountFeatures> features, IOptions<OAuthOptions> options, TimeProvider time, ILogger<OAuthService> logger)
+        IOptions<AccountFeatures> features, IOptions<OAuthOptions> options, TimeProvider time, ILogger<OAuthService> logger,
+        KultVibe.Application.Admin.IAccountLifecycle lifecycle)
     {
+        _lifecycle = lifecycle;
         _repo = repo; _secrets = secrets; _auth = auth; _clients = clients;
         _features = features.Value; _options = options.Value; _time = time; _logger = logger;
     }
@@ -125,6 +128,7 @@ public sealed class OAuthService : IOAuthService
         flow.ExchangeCodeHash = _secrets.HashToken(exchangeCode);
         flow.ExchangeExpiresAt = Now + OAuthFlow.ExchangeLifetime;
         await _repo.SaveChangesAsync(ct);
+        await _lifecycle.OnVerifiedAsync(user.Id, ct);
 
         return $"{FrontendBase}/login?oauth_code={Uri.EscapeDataString(exchangeCode)}&returnTo={Uri.EscapeDataString(flow.ReturnTo)}";
     }

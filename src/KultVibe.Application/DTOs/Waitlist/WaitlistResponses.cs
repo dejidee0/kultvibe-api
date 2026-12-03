@@ -6,6 +6,8 @@ public sealed class WaitlistSignupResponse
     public Guid Id { get; init; }
     public string Email { get; init; } = string.Empty;
     public string Message { get; init; } = string.Empty;
+    /// <summary>The signer's own referral code for their share link (?ref=CODE).</summary>
+    public string? ReferralCode { get; init; }
 }
 
 /// <summary>200 payload for GET /api/waitlist/count: {count}.</summary>
@@ -33,6 +35,8 @@ public sealed class WaitlistAdminEntryDto
     public string[] Interests { get; init; } = Array.Empty<string>();
     public string? PrimaryVertical { get; init; }
     public string? ReferralCode { get; init; }
+    public string? Source { get; init; }
+    public string? OwnReferralCode { get; init; }
     public bool ConfirmationEmailSent { get; init; }
     public DateTime CreatedAt { get; init; }
 }
