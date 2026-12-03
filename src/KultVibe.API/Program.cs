@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using KultVibe.API.Auth;
 using KultVibe.API.Middleware;
+using KultVibe.API.Realtime;
 using KultVibe.Application;
 using KultVibe.Infrastructure;
 using KultVibe.Infrastructure.Persistence;
@@ -19,6 +20,9 @@ builder.Services.AddInfrastructure(builder.Configuration);
 
 // ---- Identity module: JWT bearer, Admin policy (Basic only until the first admin exists), auth rate limits ----
 builder.AddIdentityModule();
+
+// ---- Profiles, Compete, Notifications (SignalR), Admin and AI modules (Phase 2, Prompt 3) ----
+builder.AddPhase2Module();
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
@@ -133,6 +137,16 @@ var app = builder.Build();
 // Fail before touching the database if accounts are open without a signing secret.
 app.ValidateIdentityConfiguration();
 
+// Phone verification needs a configured Termii account (API key, base URL and an approved sender ID).
+if (app.Configuration.GetValue<bool>("Features:PhoneVerification")
+    && !(app.Configuration.GetSection(KultVibe.Infrastructure.ExternalServices.Sms.TermiiOptions.SectionName)
+        .Get<KultVibe.Infrastructure.ExternalServices.Sms.TermiiOptions>()?.IsConfigured ?? false))
+{
+    throw new InvalidOperationException(
+        "Features:PhoneVerification is true but Termii is not configured. Set Termii:ApiKey, Termii:BaseUrl and " +
+        "Termii:SenderId (approved sender ID), or turn Features:PhoneVerification off.");
+}
+
 // ---- Apply pending EF Core migrations on startup ----
 using (var scope = app.Services.CreateScope())
 {
@@ -192,6 +206,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<KultVibeHub>(KultVibeHub.Path).RequireCors(corsPolicyName);
 
 app.Run();
 
