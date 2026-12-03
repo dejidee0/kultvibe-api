@@ -34,6 +34,32 @@ public class User : BaseEntity
     public string? Games { get; set; }
     public string? City { get; set; }
 
+    // Profile (Phase 2, Prompt 3)
+    public string? Bio { get; set; }
+    /// <summary>Cloudinary delivery URL of the confirmed avatar upload.</summary>
+    public string? AvatarUrl { get; set; }
+    public string? AvatarPublicId { get; set; }
+    /// <summary>One of the six geopolitical zones.</summary>
+    public string? Region { get; set; }
+    public string? MainGame { get; set; }
+
+    /// <summary>Verified phone, normalised to 234XXXXXXXXXX. Only set once the SMS code is confirmed.</summary>
+    public string? Phone { get; set; }
+    public DateTime? PhoneVerifiedAt { get; set; }
+
+    /// <summary>Founding Member (SRS D13 / ENG-07): waitlist emails that register and the first verified accounts.</summary>
+    public bool IsFoundingMember { get; set; }
+    /// <summary>Sequential, unique, never reused.</summary>
+    public int? FoundingNumber { get; set; }
+    public DateTime? FoundingAssignedAt { get; set; }
+
+    /// <summary>This user's own referral code (unique).</summary>
+    public string? ReferralCode { get; set; }
+    /// <summary>The code this user signed up with, if any.</summary>
+    public string? ReferredByCode { get; set; }
+    /// <summary>Acquisition channel from ?ref= (see WaitlistEntry.Source).</summary>
+    public string? Source { get; set; }
+
     public DateTime? EmailVerifiedAt { get; set; }
     public DateTime? OnboardedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }
