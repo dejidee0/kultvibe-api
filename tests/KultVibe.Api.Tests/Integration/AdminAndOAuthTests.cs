@@ -74,6 +74,25 @@ public class AdminAccessTests : IClassFixture<KultVibeApiFactory>
         Assert.Equal(HttpStatusCode.OK, (await client.GetWithTokenAsync("/api/admin/waitlist", adminToken)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.GetWithTokenAsync("/api/admin/waitlist/summary", adminToken)).StatusCode);
 
+        // 6b. Bootstrap refuses once any admin exists: Basic is forbidden, and even an admin gets 409
+        //     when trying to bootstrap a second verified account.
+        var secondEmail = AuthHelpers.NewEmail();
+        var second = await _factory.CreateHttpsClient().SignUpAsync(_factory, secondEmail);
+        using (var basicAgain = new HttpRequestMessage(HttpMethod.Post, "/api/admin/bootstrap") { Content = JsonContent.Create(new { email = secondEmail }) })
+        {
+            basicAgain.Headers.Authorization = Basic();
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(basicAgain)).StatusCode);
+        }
+        using (var asAdmin = new HttpRequestMessage(HttpMethod.Post, "/api/admin/bootstrap") { Content = JsonContent.Create(new { email = secondEmail }) })
+        {
+            asAdmin.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", adminToken);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.SendAsync(asAdmin)).StatusCode);
+        }
+        var relogin = await _factory.CreateHttpsClient().PostAsJsonAsync("/api/auth/login", new { email = secondEmail, password = AuthHelpers.Password });
+        var secondToken = (await relogin.BodyAsync<AuthResponse>()).Data!.AccessToken;
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetWithTokenAsync("/api/admin/waitlist", secondToken)).StatusCode);
+        _ = second;
+
         // 7. Other users still cannot, and a forged admin token is rejected.
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetWithTokenAsync("/api/admin/waitlist", owner.AccessToken)).StatusCode);
         var forged = AuthEndpointTests.ForgeToken(Guid.NewGuid(), "a-completely-different-secret-0123456789-abcdef");
