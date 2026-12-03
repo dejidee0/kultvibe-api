@@ -73,6 +73,13 @@ public class WaitlistRepository : IWaitlistRepository
     public Task<bool> ExistsByEmailAsync(string email, CancellationToken ct = default)
         => _db.WaitlistEntries.AnyAsync(w => w.Email == email, ct);
 
+    public async Task<bool> IsMemberReferralCodeAsync(string code, CancellationToken ct = default)
+        => await _db.Users.AnyAsync(u => u.ReferralCode == code && u.DeletedAt == null, ct)
+           || await _db.WaitlistEntries.AnyAsync(w => w.OwnReferralCode == code, ct);
+
+    public Task<bool> ReferralCodeInUseAsync(string code, CancellationToken ct = default)
+        => IsMemberReferralCodeAsync(code, ct);
+
     public async Task<PagedResult<WaitlistEntry>> GetPagedAsync(int page, int pageSize, CancellationToken ct = default)
     {
         page = page < 1 ? 1 : page;

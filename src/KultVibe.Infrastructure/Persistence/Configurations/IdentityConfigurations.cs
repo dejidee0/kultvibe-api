@@ -28,6 +28,23 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(u => u.City).HasMaxLength(80);
         builder.Ignore(u => u.IsEmailVerified);
 
+        // Phase 2 profile, phone, Founding and referral columns (all nullable or defaulted: additive).
+        builder.Property(u => u.Bio).HasMaxLength(280);
+        builder.Property(u => u.AvatarUrl).HasMaxLength(500);
+        builder.Property(u => u.AvatarPublicId).HasMaxLength(200);
+        builder.Property(u => u.Region).HasMaxLength(40);
+        builder.Property(u => u.MainGame).HasMaxLength(40);
+        builder.Property(u => u.Phone).HasMaxLength(13);
+        builder.HasIndex(u => u.Phone).IsUnique().HasFilter("[Phone] IS NOT NULL");
+        builder.Property(u => u.IsFoundingMember).HasDefaultValue(false);
+        builder.HasIndex(u => u.FoundingNumber).IsUnique().HasFilter("[FoundingNumber] IS NOT NULL");
+        builder.Property(u => u.ReferralCode).HasMaxLength(20);
+        builder.HasIndex(u => u.ReferralCode).IsUnique().HasFilter("[ReferralCode] IS NOT NULL");
+        builder.Property(u => u.ReferredByCode).HasMaxLength(20);
+        builder.Property(u => u.Source).HasMaxLength(50);
+        builder.HasIndex(u => u.Source);
+        builder.HasIndex(u => u.City);
+
         builder.HasMany(u => u.Roles).WithOne().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
         builder.Navigation(u => u.Roles).AutoInclude();
     }
@@ -53,6 +70,10 @@ public class OtpCodeConfiguration : IEntityTypeConfiguration<OtpCode>
         builder.Property(o => o.Purpose).HasConversion<string>().HasMaxLength(20);
         builder.Property(o => o.CodeHash).HasMaxLength(100).IsRequired();
         builder.HasIndex(o => new { o.UserId, o.Purpose, o.CreatedAt });
+        builder.Property(o => o.Destination).HasMaxLength(13);
+        builder.Property(o => o.ProviderMessageId).HasMaxLength(100);
+        builder.HasIndex(o => o.ProviderMessageId).HasFilter("[ProviderMessageId] IS NOT NULL");
+        builder.Property(o => o.DeliveryStatus).HasMaxLength(60);
         builder.HasOne<User>().WithMany().HasForeignKey(o => o.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
