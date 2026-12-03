@@ -30,7 +30,7 @@ public class AuthServiceTests
             _secrets, new InMemoryAttemptThrottle(_clock), _email, _clock, NullLogger<AuthService>.Instance,
             new RegisterRequestValidator(), new VerifyOtpRequestValidator(), new ResendOtpRequestValidator(),
             new LoginRequestValidator(), new ForgotPasswordRequestValidator(), new ResetPasswordRequestValidator(),
-            new UpdateProfileRequestValidator());
+            new UpdateProfileRequestValidator(), new NoopAccountLifecycle());
     }
 
     private async Task<(string Email, string Code)> RegisterAsync()
@@ -235,6 +235,8 @@ internal sealed class InMemoryIdentityRepository : IIdentityRepository
     public Task<User?> FindUserByIdAsync(Guid id, CancellationToken ct = default) => Task.FromResult(Users.FirstOrDefault(u => u.Id == id));
     public Task<bool> HandleTakenAsync(string h, Guid? except, CancellationToken ct = default) => Task.FromResult(Users.Any(u => u.HandleNormalized == h && u.Id != except));
     public Task<bool> AnyAdminAsync(CancellationToken ct = default) => Task.FromResult(Users.Any(u => u.HasRole(Role.Admin)));
+    public Task<bool> PhoneTakenAsync(string phone234, Guid exceptUserId, CancellationToken ct = default)
+        => Task.FromResult(Users.Any(u => u.Phone == phone234 && u.Id != exceptUserId && u.DeletedAt == null));
     public void AddUser(User user) => Users.Add(user);
     public void AddOtp(OtpCode code) => Otps.Add(code);
     public Task<OtpCode?> FindLatestOtpAsync(Guid userId, OtpPurpose p, CancellationToken ct = default)
@@ -273,4 +275,11 @@ internal sealed class InMemoryIdentityRepository : IIdentityRepository
         }
         return Task.CompletedTask;
     }
+}
+
+/// <summary>Founding and referral bookkeeping needs the database; covered by the integration tests.</summary>
+public sealed class NoopAccountLifecycle : KultVibe.Application.Admin.IAccountLifecycle
+{
+    public Task ApplySignupRefAsync(User user, string? referralCode, string? source, CancellationToken ct = default) => Task.CompletedTask;
+    public Task OnVerifiedAsync(Guid userId, CancellationToken ct = default) => Task.CompletedTask;
 }

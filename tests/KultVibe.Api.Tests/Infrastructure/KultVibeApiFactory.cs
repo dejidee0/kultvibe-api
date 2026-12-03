@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using KultVibe.Application.Common;
 using KultVibe.Application.Identity;
 using KultVibe.Application.Interfaces;
 using KultVibe.Domain.Identity;
@@ -39,6 +40,8 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
     public FakeEmailService Email { get; } = new();
     public FakeAuthEmailSender AuthEmail { get; } = new();
     public ShiftableClock Clock { get; } = new();
+    public FakeSmsSender Sms { get; } = new();
+    public FakeNotificationEmailSender NotificationEmail { get; } = new();
 
     public string ConnectionString => $"{ServerConnection};Database={DatabaseName}";
 
@@ -55,6 +58,8 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Swagger:Enabled", "false");
         builder.UseSetting("Features:AccountsOpen", "true");
         builder.UseSetting("Jwt:Secret", TestJwtSecret);
+        // Reminders are exercised directly by a test, not by the background timer.
+        builder.UseSetting("Jobs:TournamentReminders", "false");
         foreach (var (key, value) in Settings) builder.UseSetting(key, value);
 
         builder.ConfigureServices(services =>
@@ -64,6 +69,11 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
             services.AddSingleton<IEmailService>(Email);
             services.RemoveAll<IAuthEmailSender>();
             services.AddSingleton<IAuthEmailSender>(AuthEmail);
+            // Never send a real SMS or notification email from tests.
+            services.RemoveAll<ISmsSender>();
+            services.AddSingleton<ISmsSender>(Sms);
+            services.RemoveAll<INotificationEmailSender>();
+            services.AddSingleton<INotificationEmailSender>(NotificationEmail);
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Clock);
             // Lets each test act from its own IP so per-IP rate limits do not leak between tests.
@@ -157,5 +167,39 @@ public sealed class FakeAuthEmailSender : IAuthEmailSender
     {
         if (!_codes.TryGetValue(email.ToLowerInvariant(), out var list)) return 0;
         lock (list) return list.Count(c => c.Purpose == purpose);
+    }
+}
+
+/// <summary>Captures SMS instead of sending: tests read the code like a user reading their phone.</summary>
+public sealed class FakeSmsSender : ISmsSender
+{
+    private readonly ConcurrentQueue<(string Phone, string Message, string MessageId)> _sent = new();
+    public IReadOnlyList<(string Phone, string Message, string MessageId)> Sent => _sent.ToList();
+
+    public Task<SmsSendResult> SendAsync(string phone234, string message, CancellationToken ct = default)
+    {
+        var id = $"test-{Guid.NewGuid():N}";
+        _sent.Enqueue((phone234, message, id));
+        return Task.FromResult(new SmsSendResult(true, id));
+    }
+
+    public (string Code, string MessageId)? Latest(string phone234)
+    {
+        var last = _sent.LastOrDefault(s => s.Phone == phone234);
+        if (last.Message is null) return null;
+        var code = new string(last.Message.SkipWhile(c => !char.IsDigit(c)).TakeWhile(char.IsDigit).ToArray());
+        return (code, last.MessageId);
+    }
+}
+
+public sealed class FakeNotificationEmailSender : INotificationEmailSender
+{
+    private readonly ConcurrentQueue<(string To, string Subject)> _sent = new();
+    public IReadOnlyList<(string To, string Subject)> Sent => _sent.ToList();
+
+    public Task SendAsync(string toEmail, string? toName, string subject, string title, string body, string? link, CancellationToken ct = default)
+    {
+        _sent.Enqueue((toEmail, subject));
+        return Task.CompletedTask;
     }
 }
