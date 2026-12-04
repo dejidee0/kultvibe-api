@@ -11,6 +11,10 @@ public sealed class RegisterRequest
     /// <summary>Required when UserType is Brand.</summary>
     public string? CompanyName { get; init; }
     public string[]? Interests { get; init; }
+    /// <summary>The ?ref= value from the link the person arrived on: a member's code or a channel tag.</summary>
+    public string? ReferralCode { get; init; }
+    /// <summary>Optional explicit channel; otherwise derived from ReferralCode.</summary>
+    public string? Source { get; init; }
 }
 
 public sealed class VerifyOtpRequest
@@ -49,8 +53,14 @@ public sealed class UpdateProfileRequest
     public string? UserType { get; init; }
     public string? CompanyName { get; init; }
     public string[]? Games { get; init; }
+    /// <summary>Lagos, Abuja, Port Harcourt, Ibadan or Other.</summary>
     public string? City { get; init; }
     public string[]? Interests { get; init; }
+    /// <summary>Up to 280 characters. Empty string clears it.</summary>
+    public string? Bio { get; init; }
+    /// <summary>One of the six geopolitical zones. Empty string clears it.</summary>
+    public string? Region { get; init; }
+    public string? MainGame { get; init; }
     /// <summary>True on the last onboarding step.</summary>
     public bool? CompleteOnboarding { get; init; }
 }
@@ -80,6 +90,16 @@ public sealed class UserDto
     public bool EmailVerified { get; init; }
     public bool Onboarded { get; init; }
     public DateTime CreatedAt { get; init; }
+    public string? Bio { get; init; }
+    public string? AvatarUrl { get; init; }
+    public string? Region { get; init; }
+    public string? MainGame { get; init; }
+    /// <summary>Masked (last three digits hidden). Null until verified.</summary>
+    public string? PhoneMasked { get; init; }
+    public bool PhoneVerified { get; init; }
+    public bool IsFoundingMember { get; init; }
+    public int? FoundingNumber { get; init; }
+    public string? ReferralCode { get; init; }
 }
 
 /// <summary>Body of a successful sign-in. The refresh token is never in a body: it is an HttpOnly cookie.</summary>

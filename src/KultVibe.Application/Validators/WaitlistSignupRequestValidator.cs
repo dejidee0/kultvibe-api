@@ -55,5 +55,8 @@ public sealed class WaitlistSignupRequestValidator : AbstractValidator<WaitlistS
 
         RuleFor(x => x.ReferralCode)
             .MaximumLength(20);
+
+        RuleFor(x => x.Source)
+            .MaximumLength(50);
     }
 }

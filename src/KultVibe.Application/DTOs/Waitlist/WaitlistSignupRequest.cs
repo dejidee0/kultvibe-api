@@ -14,5 +14,8 @@ public sealed class WaitlistSignupRequest
     public string? CompanyName { get; init; }
     public string[]? Interests { get; init; }
     public string? PrimaryVertical { get; init; }
+    /// <summary>The ?ref= value: a member's referral code or a channel tag such as "instagram".</summary>
     public string? ReferralCode { get; init; }
+    /// <summary>Optional explicit channel (for example utm_source); otherwise derived from ReferralCode.</summary>
+    public string? Source { get; init; }
 }

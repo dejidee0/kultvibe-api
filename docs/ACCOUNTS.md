@@ -41,11 +41,38 @@ Every `/api/auth/*` and `/api/users/*` endpoint answers 404 while `Features:Acco
 | `Features:OAuthDiscord`, `OAuth:Discord:ClientId`, `OAuth:Discord:ClientSecret` | Discord sign-in |
 | `OAuth:ApiBaseUrl`, `OAuth:FrontendBaseUrl` | already default to the production URLs |
 | `Auth:RefreshCookie:SameSite` | only if the frontend moves to another site (default Lax) |
-| `Brevo:ApiKey` | already set; also sends the OTP emails |
+| `Brevo:ApiKey` | already set; also sends the OTP emails, match results and tournament reminders |
+| `Features:PhoneVerification` | `false` until the Termii sender ID is approved. While off, "verified" means email verified and the phone step is hidden |
+| `Termii:ApiKey`, `Termii:WebhookSecret`, `Termii:BaseUrl`, `Termii:SenderId` | phone codes (DND channel). `SenderId` stays empty until CAC registration. Startup refuses `PhoneVerification=true` without key, base URL and sender ID |
+| `Cloudinary:CloudName`, `Cloudinary:ApiKey`, `Cloudinary:ApiSecret` (optional `Cloudinary:MaxAvatarBytes`, default 2 MB) | avatar uploads; without them the avatar endpoints answer 422 "not set up yet" |
+| `Jobs:TournamentReminders` | defaults to true (reminder emails 24 hours before a tournament) |
+
+Owner-editable settings live in the database, not config: the Founding Member limit (`AppSettings` row `FoundingMembers:Limit`, default 1,000) is changed from the admin screen or `PUT /api/admin/settings/founding-members`.
 
 Provider redirect URIs to register: `https://api.kultvibe.com/api/auth/oauth/google/callback` and `https://api.kultvibe.com/api/auth/oauth/discord/callback`.
 
 Frontend: `NEXT_PUBLIC_ACCOUNTS_OPEN=true` in Vercel (build-time) when accounts open.
+
+## Phase 2 modules (Prompt 3)
+
+Public (no account, work while accounts are closed): `GET /api/tournaments`, `GET /api/tournaments/{id}`, `GET /api/leaderboards` (scope global|region|city, period weekly|monthly|all, game), `/api/leaderboards/cities` (this week's city ELO gains), `/api/leaderboards/recruiters`, `/api/leaderboards/tiers`, `GET /api/players/{handle}`, `GET /api/search?q=&type=`.
+
+Signed in (404 while accounts are closed): `/api/users/me/{ranks,streak,matches,tournaments,achievements,referrals,teams,team-invites,export}`, avatar (`POST avatar/signature`, `PUT avatar`, `DELETE avatar`), phone (`POST phone`, `POST phone/verify`), `DELETE /api/users/me` (soft delete, personal fields erased), `/api/notifications` (list, unread-count, read, read-all, delete, clear), `/api/teams` and `/api/team-invites/{id}/accept|decline`, `POST|DELETE /api/tournaments/{id}/registration`.
+
+Admin role: `/api/admin/tournaments`, `/api/admin/matches` (record; `/{id}/reverse` for corrections), `/api/admin/users` and roles, `/api/admin/signups/sources`, `/api/admin/settings/founding-members`, `/api/admin/audit`, `/api/admin/ai/budgets`. Every admin action writes an `AuditLogs` row.
+
+Webhook: `POST /api/webhooks/termii`, header `X-Termii-Signature` = HMAC-SHA512 of the raw body with `Termii:WebhookSecret` (hex or base64). 401 when missing or wrong; repeats are stored once. Register this URL in the Termii dashboard.
+
+Realtime: SignalR hub `/hubs/kultvibe` (token as `?access_token=`). Each connection joins only `user:{id}`; the server pushes `NotificationReceived` and `MatchConfirmed`.
+
+Rules: ELO starts at 1000, K = 32 below 2100 and 16 from 2100. Tiers come from the `RankThresholds` table (D2). Founding Members: every waitlist email that registers, plus the first N accounts to verify (N from settings); numbers are sequential and unique. Referral codes convert when the referred account becomes verified. Rewards stay "Pending" (no credits in Phase 2).
+
+## Turning on phone verification (after Termii approves the sender ID)
+
+1. In Termii, confirm the sender ID is approved and the DND route is active on the account.
+2. On the server config set `Termii:SenderId` to the approved ID (the other Termii keys are already there), then `Features:PhoneVerification` to `true`.
+3. In the Termii dashboard set the delivery webhook to `https://api.kultvibe.com/api/webhooks/termii`.
+4. Recycle the app. From then on new accounts count as verified (Founding number, referral conversion) only after both email and phone are verified.
 
 ## Creating the first admin
 

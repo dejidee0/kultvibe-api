@@ -1,4 +1,14 @@
+using KultVibe.Application.Admin;
+using KultVibe.Application.Common;
+using KultVibe.Application.Compete;
 using KultVibe.Application.Identity;
+using KultVibe.Application.Profiles;
+using KultVibe.Domain.Compete;
+using KultVibe.Infrastructure.Admin;
+using KultVibe.Infrastructure.Common;
+using KultVibe.Infrastructure.Compete;
+using KultVibe.Infrastructure.ExternalServices.Sms;
+using KultVibe.Infrastructure.Profiles;
 using KultVibe.Application.Interfaces;
 using KultVibe.Infrastructure.Identity;
 using KultVibe.Infrastructure.ExternalServices.Email;
@@ -40,6 +50,35 @@ public static class DependencyInjection
         services.AddHttpClient<DiscordOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddScoped<IOAuthProviderClient>(sp => sp.GetRequiredService<GoogleOAuthClient>());
         services.AddScoped<IOAuthProviderClient>(sp => sp.GetRequiredService<DiscordOAuthClient>());
+
+        // Profiles, Compete, Notifications, Admin and AI modules (Phase 2, Prompt 3)
+        services.AddScoped<IDomainEvents, DomainEvents>();
+        services.AddScoped<IAuditTrail, AuditTrail>();
+        services.AddHttpClient<INotificationEmailSender, BrevoNotificationEmailSender>();
+        services.AddScoped<INotificationService, NotificationService>();
+        services.AddScoped<IAchievementService, AchievementService>();
+        services.AddScoped<IAccountLifecycle, AccountLifecycle>();
+        services.AddScoped<IReferralService, ReferralService>();
+        services.AddScoped<IRankService, RankService>();
+        services.AddScoped<ILeaderboardService, LeaderboardService>();
+        services.AddScoped<IMatchService, MatchService>();
+        services.AddScoped<ITournamentService, TournamentService>();
+        services.AddScoped<IDomainEventHandler<MatchConfirmed>, MatchConfirmedHandler>();
+        services.AddScoped<ITeamService, TeamService>();
+        services.AddScoped<IProfileService, ProfileService>();
+        services.AddScoped<ISearchService, SearchService>();
+        services.AddScoped<IAccountDataService, AccountDataService>();
+        services.Configure<CloudinaryOptions>(configuration.GetSection(CloudinaryOptions.SectionName));
+        services.AddHttpClient<IAvatarService, CloudinaryAvatarService>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        services.AddScoped<IAdminService, AdminService>();
+        services.AddScoped<IAiBudgetGuard, AiBudgetGuard>();
+
+        // SMS (Termii). Without an API key, base URL and sender ID nothing is ever sent.
+        services.Configure<TermiiOptions>(configuration.GetSection(TermiiOptions.SectionName));
+        var termii = configuration.GetSection(TermiiOptions.SectionName).Get<TermiiOptions>() ?? new TermiiOptions();
+        if (termii.IsConfigured) services.AddHttpClient<ISmsSender, TermiiSmsSender>();
+        else services.AddSingleton<ISmsSender, DisabledSmsSender>();
+        services.AddScoped<ITermiiWebhookHandler, TermiiWebhookHandler>();
 
         return services;
     }

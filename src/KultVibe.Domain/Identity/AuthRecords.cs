@@ -6,6 +6,7 @@ public enum OtpPurpose
 {
     VerifyEmail = 1,
     ResetPassword = 2,
+    VerifyPhone = 3,
 }
 
 /// <summary>
@@ -23,6 +24,13 @@ public class OtpCode : BaseEntity
     public DateTime ExpiresAt { get; set; }
     public int Attempts { get; set; }
     public DateTime? ConsumedAt { get; set; }
+
+    /// <summary>Phone codes only: the number (234XXXXXXXXXX) the code was sent to.</summary>
+    public string? Destination { get; set; }
+    /// <summary>Phone codes only: provider message id and the latest delivery status from its webhook.</summary>
+    public string? ProviderMessageId { get; set; }
+    public string? DeliveryStatus { get; set; }
+    public DateTime? DeliveryUpdatedAt { get; set; }
 
     public bool IsUsable(DateTime now) => ConsumedAt is null && Attempts < MaxAttempts && now < ExpiresAt;
 }

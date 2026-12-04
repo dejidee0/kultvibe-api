@@ -95,5 +95,7 @@ public class WaitlistServiceTests
         public Task<PagedResult<WaitlistEntry>> GetPagedAsync(int page, int pageSize, CancellationToken ct = default)
             => Task.FromResult(new PagedResult<WaitlistEntry> { Items = Entries.ToList(), Total = Entries.Count, Page = page, PageSize = pageSize });
         public Task<bool> ExistsByEmailAsync(string email, CancellationToken ct = default) => Task.FromResult(Entries.Any(e => e.Email == email));
+        public Task<bool> IsMemberReferralCodeAsync(string code, CancellationToken ct = default) => Task.FromResult(Entries.Any(e => e.OwnReferralCode == code));
+        public Task<bool> ReferralCodeInUseAsync(string code, CancellationToken ct = default) => IsMemberReferralCodeAsync(code, ct);
     }
 }

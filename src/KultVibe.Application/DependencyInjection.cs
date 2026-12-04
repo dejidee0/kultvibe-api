@@ -17,6 +17,7 @@ public static class DependencyInjection
         // Identity module
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IOAuthService, OAuthService>();
+        services.AddScoped<IPhoneVerificationService, PhoneVerificationService>();
 
         return services;
     }

@@ -23,4 +23,10 @@ public class WaitlistEntry : BaseEntity
     public string? ReferralCode { get; set; }
 
     public bool ConfirmationEmailSent { get; set; }
+
+    /// <summary>Acquisition channel: "referral" when ?ref= was a member's code, the ?ref= tag otherwise, else "direct".</summary>
+    public string? Source { get; set; }
+
+    /// <summary>This signer's own referral code, shown on the success screen. Carried over to the account.</summary>
+    public string? OwnReferralCode { get; set; }
 }

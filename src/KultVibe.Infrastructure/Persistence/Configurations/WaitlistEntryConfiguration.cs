@@ -50,6 +50,11 @@ public class WaitlistEntryConfiguration : IEntityTypeConfiguration<WaitlistEntry
         builder.Property(w => w.ReferralCode)
             .HasMaxLength(20);
 
+        builder.Property(w => w.Source).HasMaxLength(50);
+        builder.HasIndex(w => w.Source);
+        builder.Property(w => w.OwnReferralCode).HasMaxLength(20);
+        builder.HasIndex(w => w.OwnReferralCode).IsUnique().HasFilter("[OwnReferralCode] IS NOT NULL");
+
         builder.Property(w => w.CreatedAt)
             .IsRequired();
 

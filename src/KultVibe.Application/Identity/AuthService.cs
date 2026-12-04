@@ -1,4 +1,5 @@
 using FluentValidation;
+using KultVibe.Application.Admin;
 using KultVibe.Domain.Common;
 using KultVibe.Domain.Enums;
 using KultVibe.Domain.Exceptions;
@@ -58,6 +59,7 @@ public sealed class AuthService : IAuthService
     private readonly IValidator<ForgotPasswordRequest> _forgotValidator;
     private readonly IValidator<ResetPasswordRequest> _resetValidator;
     private readonly IValidator<UpdateProfileRequest> _profileValidator;
+    private readonly IAccountLifecycle _lifecycle;
 
     public AuthService(
         IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
@@ -65,8 +67,9 @@ public sealed class AuthService : IAuthService
         IValidator<RegisterRequest> registerValidator, IValidator<VerifyOtpRequest> verifyValidator,
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
-        IValidator<UpdateProfileRequest> profileValidator)
+        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle)
     {
+        _lifecycle = lifecycle;
         _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
         _email = email; _time = time; _logger = logger;
         _registerValidator = registerValidator; _verifyValidator = verifyValidator; _resendValidator = resendValidator;
@@ -99,6 +102,7 @@ public sealed class AuthService : IAuthService
         if (request.UserType is not null) user.UserType = ParseUserType(request.UserType);
         user.CompanyName = string.IsNullOrWhiteSpace(request.CompanyName) ? user.CompanyName : request.CompanyName.Trim();
         if (request.Interests is not null) user.Interests = CanonicalInterests(request.Interests);
+        if (existing is null) await _lifecycle.ApplySignupRefAsync(user, request.ReferralCode, request.Source, ct);
         if (existing is null) _repo.AddUser(user);
         await _repo.SaveChangesAsync(ct);
 
@@ -119,6 +123,8 @@ public sealed class AuthService : IAuthService
 
         await ConsumeCodeAsync(user, OtpPurpose.VerifyEmail, request.Code, ct);
         user.EmailVerifiedAt = Now;
+        await _repo.SaveChangesAsync(ct);
+        await _lifecycle.OnVerifiedAsync(user.Id, ct);
         return await CreateSessionAsync(user, null, ip, ct);
     }
 
@@ -238,6 +244,7 @@ public sealed class AuthService : IAuthService
         user.EmailVerifiedAt ??= Now; // reading the code proves the inbox
         await _repo.RevokeAllForUserAsync(user.Id, "password-reset", Now, ct);
         await _repo.SaveChangesAsync(ct);
+        await _lifecycle.OnVerifiedAsync(user.Id, ct);
         return new GenericAuthMessage { Message = PasswordResetMessage };
     }
 
@@ -270,7 +277,10 @@ public sealed class AuthService : IAuthService
             var games = request.Games.Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             user.Games = games.Length == 0 ? null : string.Join(",", games);
         }
-        if (request.City is not null) user.City = string.IsNullOrWhiteSpace(request.City) ? null : request.City.Trim();
+        if (request.City is not null) user.City = string.IsNullOrWhiteSpace(request.City) ? null : KultVibe.Domain.Profiles.ProfileValues.Canonical(request.City, KultVibe.Domain.Profiles.ProfileValues.Cities);
+        if (request.Region is not null) user.Region = string.IsNullOrWhiteSpace(request.Region) ? null : KultVibe.Domain.Profiles.ProfileValues.Canonical(request.Region, KultVibe.Domain.Profiles.ProfileValues.Regions);
+        if (request.Bio is not null) user.Bio = string.IsNullOrWhiteSpace(request.Bio) ? null : request.Bio.Trim();
+        if (request.MainGame is not null) user.MainGame = string.IsNullOrWhiteSpace(request.MainGame) ? null : request.MainGame.Trim();
         if (request.Interests is not null) user.Interests = CanonicalInterests(request.Interests);
         if (request.CompleteOnboarding == true)
         {
@@ -410,6 +420,15 @@ public sealed class AuthService : IAuthService
         EmailVerified = user.IsEmailVerified,
         Onboarded = user.OnboardedAt.HasValue,
         CreatedAt = user.CreatedAt,
+        Bio = user.Bio,
+        AvatarUrl = user.AvatarUrl,
+        Region = user.Region,
+        MainGame = user.MainGame,
+        PhoneMasked = user.PhoneVerifiedAt is null ? null : PhoneNumbers.Mask(user.Phone),
+        PhoneVerified = user.PhoneVerifiedAt is not null,
+        IsFoundingMember = user.IsFoundingMember,
+        FoundingNumber = user.FoundingNumber,
+        ReferralCode = user.ReferralCode,
     };
 
     private static async Task ValidateAsync<T>(IValidator<T> validator, T request, CancellationToken ct)
