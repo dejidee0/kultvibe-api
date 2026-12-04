@@ -97,6 +97,11 @@ public static class RealtimeModule
         if (builder.Configuration.GetValue("Jobs:TournamentReminders", true))
             services.AddHostedService<TournamentReminderService>();
 
+        // Development only, same switch as the auth codes: write match-result and reminder emails
+        // to the log instead of sending them through Brevo.
+        if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("Email:DevelopmentLogSender"))
+            services.AddSingleton<INotificationEmailSender, KultVibe.Infrastructure.Common.DevelopmentLogNotificationEmailSender>();
+
         // Browsers cannot set headers on WebSocket upgrades: the hub accepts the token as ?access_token=.
         services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
         {
