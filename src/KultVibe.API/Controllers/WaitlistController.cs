@@ -40,9 +40,14 @@ public class WaitlistController : ControllerBase
         return Ok(ApiResponse<WaitlistCountResponse>.SuccessResponse(result));
     }
 
-    /// <summary>Check whether an email is already on the waitlist.</summary>
+    /// <summary>
+    /// Check whether an email is already on the waitlist. Strictly rate limited per IP
+    /// (RateLimitPolicies.WaitlistExists) so it cannot be used to enumerate emails.
+    /// </summary>
     [HttpGet("exists/{email}")]
+    [EnableRateLimiting(RateLimitPolicies.WaitlistExists)]
     [ProducesResponseType(typeof(ApiResponse<WaitlistExistsResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> CheckExists(string email, CancellationToken ct)
     {
         var result = await _waitlistService.CheckExistsAsync(email, ct);

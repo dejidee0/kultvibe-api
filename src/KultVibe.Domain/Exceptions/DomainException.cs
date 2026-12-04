@@ -47,3 +47,22 @@ public sealed class BusinessRuleException : DomainException
 {
     public BusinessRuleException(string message) : base(message) { }
 }
+
+/// <summary>Maps to 401. Deliberately generic messages for sign-in failures (no account enumeration).</summary>
+public sealed class UnauthorizedException : DomainException
+{
+    public UnauthorizedException(string message) : base(message) { }
+}
+
+/// <summary>Maps to 403. Authenticated but not allowed, or a required step (email verification) is missing.</summary>
+public sealed class ForbiddenException : DomainException
+{
+    public string? Code { get; }
+    public ForbiddenException(string message, string? code = null) : base(message) { Code = code; }
+}
+
+/// <summary>Maps to 429. Per-email or per-account throttling inside a service.</summary>
+public sealed class TooManyRequestsException : DomainException
+{
+    public TooManyRequestsException(string message) : base(message) { }
+}

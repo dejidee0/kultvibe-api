@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using KultVibe.API.Auth;
 using KultVibe.API.Middleware;
+using KultVibe.API.Realtime;
 using KultVibe.Application;
 using KultVibe.Infrastructure;
 using KultVibe.Infrastructure.Persistence;
@@ -17,20 +18,26 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 
-// ---- Admin Basic Auth (Phase 1 only - replaced by JWT/Role=Admin in Phase 2) ----
-builder.Services.Configure<AdminBasicAuthOptions>(
-    AdminBasicAuthHandler.SchemeName,
-    builder.Configuration.GetSection(AdminBasicAuthOptions.SectionName));
-builder.Services
-    .AddAuthentication(AdminBasicAuthHandler.SchemeName)
-    .AddScheme<AdminBasicAuthOptions, AdminBasicAuthHandler>(AdminBasicAuthHandler.SchemeName, _ => { });
-builder.Services.AddAuthorization();
+// ---- Identity module: JWT bearer, Admin policy (Basic only until the first admin exists), auth rate limits ----
+builder.AddIdentityModule();
+
+// ---- Profiles, Compete, Notifications (SignalR), Admin and AI modules (Phase 2, Prompt 3) ----
+builder.AddPhase2Module();
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
 var allowedOrigins = builder.Configuration["CORS:AllowedOrigins"]?
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
     ?? Array.Empty<string>();
+
+// Never fall back to "any origin" in Production: refuse to start instead.
+if (builder.Environment.IsProduction() && allowedOrigins.Length == 0)
+{
+    throw new InvalidOperationException(
+        "CORS:AllowedOrigins is empty. Production requires at least one allowed origin " +
+        "(comma-separated, e.g. https://www.kultvibe.com). Set it in appsettings.Production.json " +
+        "or the CORS__AllowedOrigins environment variable.");
+}
 
 builder.Services.AddCors(options =>
 {
@@ -45,7 +52,7 @@ builder.Services.AddCors(options =>
         }
         else
         {
-            // No origins configured (e.g. first local run) - fall back to permissive dev-only policy.
+            // No origins configured outside Production (e.g. first local run): permissive dev-only policy.
             policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod();
         }
     });
@@ -59,10 +66,27 @@ builder.Services.AddRateLimiter(options =>
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        var policy = context.HttpContext.GetEndpoint()?.Metadata
+            .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
+        var message = policy == RateLimitPolicies.WaitlistSignup
+            ? "Too many signup attempts. Please try again later."
+            : "Too many requests. Please try again later.";
         await context.HttpContext.Response.WriteAsJsonAsync(
-            ApiResponse.FailureResponse("Too many signup attempts. Please try again later."),
+            ApiResponse.FailureResponse(message),
             cancellationToken);
     };
+
+    // Strict per-IP limit on the email lookup so it cannot be used to enumerate signups.
+    options.AddPolicy(RateLimitPolicies.WaitlistExists, context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = RateLimitPolicies.WaitlistExistsPermitLimit,
+                Window = TimeSpan.FromMinutes(RateLimitPolicies.WaitlistExistsWindowMinutes),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
 
     options.AddPolicy(RateLimitPolicies.WaitlistSignup, context =>
         RateLimitPartition.GetFixedWindowLimiter(
@@ -86,7 +110,7 @@ builder.Services.AddSwaggerGen(c =>
     {
         Title = "KultVibe API",
         Version = "v1",
-        Description = "Africa's competitive creator platform - Phase 1: Public Platform + Waitlist"
+        Description = "Africa's competitive creator platform - waitlist and accounts"
     });
 
     c.AddSecurityDefinition("basic", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
@@ -95,11 +119,33 @@ builder.Services.AddSwaggerGen(c =>
         Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
         Scheme = "basic",
         In = Microsoft.OpenApi.Models.ParameterLocation.Header,
-        Description = "Basic auth for /api/admin/* endpoints (Phase 1 only)"
+        Description = "Admin endpoints only until the first admin account exists"
+    });
+    c.AddSecurityDefinition("bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+        Description = "15-minute access token from /api/auth/login, /verify-otp or /refresh"
     });
 });
 
 var app = builder.Build();
+
+// Fail before touching the database if accounts are open without a signing secret.
+app.ValidateIdentityConfiguration();
+
+// Phone verification needs a configured Termii account (API key, base URL and an approved sender ID).
+if (app.Configuration.GetValue<bool>("Features:PhoneVerification")
+    && !(app.Configuration.GetSection(KultVibe.Infrastructure.ExternalServices.Sms.TermiiOptions.SectionName)
+        .Get<KultVibe.Infrastructure.ExternalServices.Sms.TermiiOptions>()?.IsConfigured ?? false))
+{
+    throw new InvalidOperationException(
+        "Features:PhoneVerification is true but Termii is not configured. Set Termii:ApiKey, Termii:BaseUrl and " +
+        "Termii:SenderId (approved sender ID), or turn Features:PhoneVerification off.");
+}
 
 // ---- Apply pending EF Core migrations on startup ----
 using (var scope = app.Services.CreateScope())
@@ -160,6 +206,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<KultVibeHub>(KultVibeHub.Path).RequireCors(corsPolicyName);
 
 app.Run();
 

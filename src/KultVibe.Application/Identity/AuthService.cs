@@ -1,0 +1,445 @@
+using FluentValidation;
+using KultVibe.Application.Admin;
+using KultVibe.Domain.Common;
+using KultVibe.Domain.Enums;
+using KultVibe.Domain.Exceptions;
+using KultVibe.Domain.Identity;
+using Microsoft.Extensions.Logging;
+using ValidationException = KultVibe.Domain.Exceptions.ValidationException;
+
+namespace KultVibe.Application.Identity;
+
+public interface IAuthService
+{
+    Task<GenericAuthMessage> RegisterAsync(RegisterRequest request, string? ip, CancellationToken ct = default);
+    Task<AuthSession> VerifyEmailAsync(VerifyOtpRequest request, string? ip, CancellationToken ct = default);
+    Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, CancellationToken ct = default);
+    Task<AuthSession> LoginAsync(LoginRequest request, string? ip, CancellationToken ct = default);
+    Task<AuthSession> RefreshAsync(string? refreshToken, string? ip, CancellationToken ct = default);
+    Task LogoutAsync(string? refreshToken, CancellationToken ct = default);
+    Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default);
+    Task<GenericAuthMessage> ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default);
+    Task<UserDto> GetMeAsync(Guid userId, CancellationToken ct = default);
+    Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default);
+    Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default);
+    Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Email + password accounts with OTP verification and rotating refresh tokens (TDD sections 3 and 9).
+/// Sign-in, registration and reset answer the same way whether or not an account exists.
+/// </summary>
+public sealed class AuthService : IAuthService
+{
+    public const string CodeSentMessage = "Check your email for a 6-digit code. It expires in 10 minutes.";
+    public const string InvalidCodeMessage = "That code is invalid or has expired. Request a new one.";
+    public const string InvalidLoginMessage = "Invalid email or password";
+    public const string SessionExpiredMessage = "Your session has ended. Please sign in again.";
+    public const string ResetSentMessage = "If that email has a KultVibe account, we sent a reset code to it.";
+    public const string PasswordResetMessage = "Password updated. You have been signed out on every other device.";
+    public const string TooManyAttemptsMessage = "Too many attempts. Please try again later.";
+    public const string ResendWaitMessage = "Please wait a minute before requesting another code.";
+    public const string NotVerifiedCode = "EmailNotVerified";
+
+    private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
+    private const int MaxCodesPerHour = 5;
+
+    private readonly IIdentityRepository _repo;
+    private readonly IPasswordService _passwords;
+    private readonly IAccessTokenIssuer _tokens;
+    private readonly ISecretGenerator _secrets;
+    private readonly IAttemptThrottle _throttle;
+    private readonly IAuthEmailSender _email;
+    private readonly TimeProvider _time;
+    private readonly ILogger<AuthService> _logger;
+    private readonly IValidator<RegisterRequest> _registerValidator;
+    private readonly IValidator<VerifyOtpRequest> _verifyValidator;
+    private readonly IValidator<ResendOtpRequest> _resendValidator;
+    private readonly IValidator<LoginRequest> _loginValidator;
+    private readonly IValidator<ForgotPasswordRequest> _forgotValidator;
+    private readonly IValidator<ResetPasswordRequest> _resetValidator;
+    private readonly IValidator<UpdateProfileRequest> _profileValidator;
+    private readonly IAccountLifecycle _lifecycle;
+
+    public AuthService(
+        IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
+        IAttemptThrottle throttle, IAuthEmailSender email, TimeProvider time, ILogger<AuthService> logger,
+        IValidator<RegisterRequest> registerValidator, IValidator<VerifyOtpRequest> verifyValidator,
+        IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
+        IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
+        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle)
+    {
+        _lifecycle = lifecycle;
+        _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
+        _email = email; _time = time; _logger = logger;
+        _registerValidator = registerValidator; _verifyValidator = verifyValidator; _resendValidator = resendValidator;
+        _loginValidator = loginValidator; _forgotValidator = forgotValidator; _resetValidator = resetValidator;
+        _profileValidator = profileValidator;
+    }
+
+    private DateTime Now => _time.GetUtcNow().UtcDateTime;
+
+    public async Task<GenericAuthMessage> RegisterAsync(RegisterRequest request, string? ip, CancellationToken ct = default)
+    {
+        await ValidateAsync(_registerValidator, request, ct);
+        var email = NormalizeEmail(request.Email);
+        if (!_throttle.TryRecord($"register:{email}", 5, TimeSpan.FromHours(1)))
+            throw new TooManyRequestsException(TooManyAttemptsMessage);
+
+        var existing = await _repo.FindUserByEmailAsync(email, ct);
+        var handle = request.Handle?.Trim();
+        if (handle is not null && await _repo.HandleTakenAsync(handle.ToLowerInvariant(), existing?.Id, ct))
+            throw new ConflictException("This handle is taken");
+
+        // A verified (or deleted) account: say exactly what we say for a new one, send nothing.
+        if (existing is not null && (existing.IsEmailVerified || existing.DeletedAt is not null))
+            return new GenericAuthMessage { Message = CodeSentMessage };
+
+        var user = existing ?? new User { Email = email };
+        // An unverified account is re-claimable: whoever reads the inbox finishes verification.
+        user.PasswordHash = _passwords.Hash(user, request.Password);
+        if (handle is not null) { user.Handle = handle; user.HandleNormalized = handle.ToLowerInvariant(); }
+        if (request.UserType is not null) user.UserType = ParseUserType(request.UserType);
+        user.CompanyName = string.IsNullOrWhiteSpace(request.CompanyName) ? user.CompanyName : request.CompanyName.Trim();
+        if (request.Interests is not null) user.Interests = CanonicalInterests(request.Interests);
+        if (existing is null) await _lifecycle.ApplySignupRefAsync(user, request.ReferralCode, request.Source, ct);
+        if (existing is null) _repo.AddUser(user);
+        await _repo.SaveChangesAsync(ct);
+
+        await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+        return new GenericAuthMessage { Message = CodeSentMessage };
+    }
+
+    public async Task<AuthSession> VerifyEmailAsync(VerifyOtpRequest request, string? ip, CancellationToken ct = default)
+    {
+        await ValidateAsync(_verifyValidator, request, ct);
+        var email = NormalizeEmail(request.Email);
+        if (!_throttle.TryRecord($"verify:{email}", 10, TimeSpan.FromMinutes(10)))
+            throw new TooManyRequestsException(TooManyAttemptsMessage);
+
+        var user = await _repo.FindUserByEmailAsync(email, ct);
+        if (user is null || user.IsEmailVerified || user.DeletedAt is not null)
+            throw new ValidationException(InvalidCodeMessage);
+
+        await ConsumeCodeAsync(user, OtpPurpose.VerifyEmail, request.Code, ct);
+        user.EmailVerifiedAt = Now;
+        await _repo.SaveChangesAsync(ct);
+        await _lifecycle.OnVerifiedAsync(user.Id, ct);
+        return await CreateSessionAsync(user, null, ip, ct);
+    }
+
+    public async Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, CancellationToken ct = default)
+    {
+        await ValidateAsync(_resendValidator, request, ct);
+        var email = NormalizeEmail(request.Email);
+        // Throttled per email for every address, known or not, so the reply never reveals an account.
+        if (!_throttle.TryRecord($"resend:{email}", 1, ResendCooldown))
+            throw new TooManyRequestsException(ResendWaitMessage);
+
+        var user = await _repo.FindUserByEmailAsync(email, ct);
+        if (user is not null && !user.IsEmailVerified && user.DeletedAt is null)
+            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+        return new GenericAuthMessage { Message = CodeSentMessage };
+    }
+
+    public async Task<AuthSession> LoginAsync(LoginRequest request, string? ip, CancellationToken ct = default)
+    {
+        await ValidateAsync(_loginValidator, request, ct);
+        var email = NormalizeEmail(request.Email);
+        var key = $"login:{email}";
+        if (!_throttle.TryRecord(key, 10, TimeSpan.FromMinutes(15)))
+            throw new TooManyRequestsException(TooManyAttemptsMessage);
+
+        var user = await _repo.FindUserByEmailAsync(email, ct);
+        if (user is null || user.DeletedAt is not null || user.PasswordHash is null)
+        {
+            // Spend the same time as a real check so response timing does not reveal accounts.
+            _passwords.VerifyAgainstDummy(request.Password);
+            throw new UnauthorizedException(InvalidLoginMessage);
+        }
+
+        var (valid, needsRehash) = _passwords.Verify(user, user.PasswordHash, request.Password);
+        if (!valid) throw new UnauthorizedException(InvalidLoginMessage);
+
+        _throttle.Reset(key);
+        if (needsRehash) user.PasswordHash = _passwords.Hash(user, request.Password);
+
+        if (!user.IsEmailVerified)
+        {
+            await _repo.SaveChangesAsync(ct);
+            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+            throw new ForbiddenException("Verify your email to continue. We sent you a new code.", NotVerifiedCode);
+        }
+
+        return await CreateSessionAsync(user, null, ip, ct);
+    }
+
+    public async Task<AuthSession> RefreshAsync(string? refreshToken, string? ip, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) throw new UnauthorizedException(SessionExpiredMessage);
+
+        var current = await _repo.FindRefreshTokenAsync(_secrets.HashToken(refreshToken), ct);
+        if (current is null) throw new UnauthorizedException(SessionExpiredMessage);
+
+        if (current.RevokedAt is not null)
+        {
+            if (current.ReplacedByTokenId is not null)
+            {
+                // A rotated token came back: assume it was stolen and end every session in the family.
+                _logger.LogWarning("Refresh token reuse detected for user {UserId}; revoking family {FamilyId}", current.UserId, current.FamilyId);
+                await _repo.RevokeFamilyAsync(current.FamilyId, "reuse-detected", Now, ct);
+                await _repo.SaveChangesAsync(ct);
+            }
+            throw new UnauthorizedException(SessionExpiredMessage);
+        }
+        if (!current.IsActive(Now)) throw new UnauthorizedException(SessionExpiredMessage);
+
+        var user = await _repo.FindUserByIdAsync(current.UserId, ct);
+        if (user is null || user.DeletedAt is not null || !user.IsEmailVerified)
+        {
+            await _repo.RevokeFamilyAsync(current.FamilyId, "user-unavailable", Now, ct);
+            await _repo.SaveChangesAsync(ct);
+            throw new UnauthorizedException(SessionExpiredMessage);
+        }
+
+        var session = await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current);
+        return session;
+    }
+
+    public async Task LogoutAsync(string? refreshToken, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) return;
+        var token = await _repo.FindRefreshTokenAsync(_secrets.HashToken(refreshToken), ct);
+        if (token is null) return;
+        await _repo.RevokeFamilyAsync(token.FamilyId, "logout", Now, ct);
+        await _repo.SaveChangesAsync(ct);
+    }
+
+    public async Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default)
+    {
+        await ValidateAsync(_forgotValidator, request, ct);
+        var email = NormalizeEmail(request.Email);
+        var generic = new GenericAuthMessage { Message = ResetSentMessage };
+        // Over the limit we quietly send nothing; the reply never changes.
+        if (!_throttle.TryRecord($"forgot:{email}", 5, TimeSpan.FromHours(1))) return generic;
+
+        var user = await _repo.FindUserByEmailAsync(email, ct);
+        if (user is not null && user.DeletedAt is null)
+            await SendCodeAsync(user, OtpPurpose.ResetPassword, throwWhenThrottled: false, ct);
+        return generic;
+    }
+
+    public async Task<GenericAuthMessage> ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default)
+    {
+        await ValidateAsync(_resetValidator, request, ct);
+        var email = NormalizeEmail(request.Email);
+        if (!_throttle.TryRecord($"reset:{email}", 10, TimeSpan.FromMinutes(10)))
+            throw new TooManyRequestsException(TooManyAttemptsMessage);
+
+        var user = await _repo.FindUserByEmailAsync(email, ct);
+        if (user is null || user.DeletedAt is not null) throw new ValidationException(InvalidCodeMessage);
+
+        await ConsumeCodeAsync(user, OtpPurpose.ResetPassword, request.Code, ct);
+        user.PasswordHash = _passwords.Hash(user, request.NewPassword);
+        user.EmailVerifiedAt ??= Now; // reading the code proves the inbox
+        await _repo.RevokeAllForUserAsync(user.Id, "password-reset", Now, ct);
+        await _repo.SaveChangesAsync(ct);
+        await _lifecycle.OnVerifiedAsync(user.Id, ct);
+        return new GenericAuthMessage { Message = PasswordResetMessage };
+    }
+
+    public async Task<UserDto> GetMeAsync(Guid userId, CancellationToken ct = default)
+    {
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        return ToDto(user);
+    }
+
+    public async Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default)
+    {
+        await ValidateAsync(_profileValidator, request, ct);
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+
+        if (request.Handle is not null)
+        {
+            var handle = request.Handle.Trim();
+            if (await _repo.HandleTakenAsync(handle.ToLowerInvariant(), user.Id, ct)) throw new ConflictException("This handle is taken");
+            user.Handle = handle;
+            user.HandleNormalized = handle.ToLowerInvariant();
+        }
+        if (request.UserType is not null) user.UserType = ParseUserType(request.UserType);
+        if (request.CompanyName is not null) user.CompanyName = string.IsNullOrWhiteSpace(request.CompanyName) ? null : request.CompanyName.Trim();
+        if (user.UserType == UserType.Brand && string.IsNullOrWhiteSpace(user.CompanyName))
+            throw new ValidationException("Company name is required for brands");
+        if (request.Games is not null)
+        {
+            var games = request.Games.Select(g => g.Trim()).Where(g => g.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            user.Games = games.Length == 0 ? null : string.Join(",", games);
+        }
+        if (request.City is not null) user.City = string.IsNullOrWhiteSpace(request.City) ? null : KultVibe.Domain.Profiles.ProfileValues.Canonical(request.City, KultVibe.Domain.Profiles.ProfileValues.Cities);
+        if (request.Region is not null) user.Region = string.IsNullOrWhiteSpace(request.Region) ? null : KultVibe.Domain.Profiles.ProfileValues.Canonical(request.Region, KultVibe.Domain.Profiles.ProfileValues.Regions);
+        if (request.Bio is not null) user.Bio = string.IsNullOrWhiteSpace(request.Bio) ? null : request.Bio.Trim();
+        if (request.MainGame is not null) user.MainGame = string.IsNullOrWhiteSpace(request.MainGame) ? null : request.MainGame.Trim();
+        if (request.Interests is not null) user.Interests = CanonicalInterests(request.Interests);
+        if (request.CompleteOnboarding == true)
+        {
+            if (string.IsNullOrWhiteSpace(user.Handle)) throw new ValidationException("Handle is required");
+            user.OnboardedAt ??= Now;
+        }
+
+        await _repo.SaveChangesAsync(ct);
+        return ToDto(user);
+    }
+
+    public async Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default)
+    {
+        if (await _repo.AnyAdminAsync(ct)) throw new ConflictException("An admin already exists. Use an admin account instead.");
+        var user = await _repo.FindUserByEmailAsync(NormalizeEmail(request.Email ?? string.Empty), ct);
+        if (user is null || !user.IsEmailVerified || user.DeletedAt is not null)
+            throw new NotFoundException("No verified account uses that email");
+        user.Roles.Add(new UserRole { UserId = user.Id, Role = Role.Admin, GrantedAt = Now });
+        await _repo.SaveChangesAsync(ct);
+        return ToDto(user);
+    }
+
+    public Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default)
+        => CreateSessionAsync(user, familyId, ip, ct, rotateFrom: null);
+
+    private async Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct, RefreshToken? rotateFrom)
+    {
+        var now = Now;
+        var plain = _secrets.NewToken();
+        var token = new RefreshToken
+        {
+            UserId = user.Id,
+            TokenHash = _secrets.HashToken(plain),
+            FamilyId = familyId ?? Guid.NewGuid(),
+            ExpiresAt = now + RefreshToken.Lifetime,
+            CreatedByIp = ip,
+        };
+        _repo.AddRefreshToken(token);
+        user.LastLoginAt = now;
+
+        if (rotateFrom is not null)
+        {
+            // Mark the old token rotated in the same save; the repository's concurrency check
+            // makes a second concurrent use of the same token fail instead of forking the family.
+            rotateFrom.RevokedAt = now;
+            rotateFrom.RevokedReason = "rotated";
+            rotateFrom.ReplacedByTokenId = token.Id;
+        }
+
+        try
+        {
+            await _repo.SaveChangesAsync(ct);
+        }
+        catch (RefreshTokenConcurrencyException)
+        {
+            await _repo.RevokeFamilyAsync(token.FamilyId, "reuse-detected", now, ct);
+            await _repo.SaveChangesAsync(ct);
+            throw new UnauthorizedException(SessionExpiredMessage);
+        }
+
+        var (access, expires) = _tokens.Issue(user);
+        return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = ToDto(user) }, plain, token.ExpiresAt);
+    }
+
+    private async Task SendCodeAsync(User user, OtpPurpose purpose, bool throwWhenThrottled, CancellationToken ct)
+    {
+        var cooldownOk = _throttle.TryRecord($"otp-cooldown:{purpose}:{user.Email}", 1, ResendCooldown);
+        var hourlyOk = cooldownOk && _throttle.TryRecord($"otp-hourly:{purpose}:{user.Email}", MaxCodesPerHour, TimeSpan.FromHours(1));
+        if (!cooldownOk || !hourlyOk)
+        {
+            if (throwWhenThrottled) throw new TooManyRequestsException(ResendWaitMessage);
+            return;
+        }
+
+        var code = _secrets.NewOtp();
+        await _repo.InvalidateOtpsAsync(user.Id, purpose, Now, ct);
+        _repo.AddOtp(new OtpCode
+        {
+            UserId = user.Id,
+            Purpose = purpose,
+            CodeHash = _secrets.HashOtp(code, user.Id, purpose),
+            ExpiresAt = Now + OtpCode.Lifetime,
+        });
+        await _repo.SaveChangesAsync(ct);
+
+        try
+        {
+            await _email.SendOtpAsync(user.Email, user.Handle, code, purpose, ct);
+        }
+        catch (Exception ex)
+        {
+            // The user can ask for another code; never fail the request or leak provider errors.
+            _logger.LogError(ex, "Failed to send {Purpose} code to user {UserId}", purpose, user.Id);
+        }
+    }
+
+    private async Task ConsumeCodeAsync(User user, OtpPurpose purpose, string code, CancellationToken ct)
+    {
+        var otp = await _repo.FindLatestOtpAsync(user.Id, purpose, ct);
+        if (otp is null || !otp.IsUsable(Now)) throw new ValidationException(InvalidCodeMessage);
+
+        otp.Attempts++;
+        if (!_secrets.FixedTimeEquals(otp.CodeHash, _secrets.HashOtp(code.Trim(), user.Id, purpose)))
+        {
+            await _repo.SaveChangesAsync(ct);
+            throw new ValidationException(InvalidCodeMessage);
+        }
+        otp.ConsumedAt = Now;
+    }
+
+    public static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
+
+    private static UserType ParseUserType(string value) => Enum.Parse<UserType>(value.Trim(), ignoreCase: true);
+
+    private static string? CanonicalInterests(IEnumerable<string> values)
+    {
+        var canonical = values
+            .Select(v => WaitlistInterests.AllowedValues.First(a => string.Equals(a, v.Trim(), StringComparison.OrdinalIgnoreCase)))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return canonical.Length == 0 ? null : string.Join(",", canonical);
+    }
+
+    private static string[] Split(string? csv)
+        => csv?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? Array.Empty<string>();
+
+    public static UserDto ToDto(User user) => new()
+    {
+        Id = user.Id,
+        Email = user.Email,
+        Handle = user.Handle,
+        UserType = user.UserType.ToString(),
+        CompanyName = user.CompanyName,
+        Roles = user.Roles.Select(r => r.Role.ToString()).OrderBy(r => r).ToArray(),
+        Interests = Split(user.Interests),
+        Games = Split(user.Games),
+        City = user.City,
+        EmailVerified = user.IsEmailVerified,
+        Onboarded = user.OnboardedAt.HasValue,
+        CreatedAt = user.CreatedAt,
+        Bio = user.Bio,
+        AvatarUrl = user.AvatarUrl,
+        Region = user.Region,
+        MainGame = user.MainGame,
+        PhoneMasked = user.PhoneVerifiedAt is null ? null : PhoneNumbers.Mask(user.Phone),
+        PhoneVerified = user.PhoneVerifiedAt is not null,
+        IsFoundingMember = user.IsFoundingMember,
+        FoundingNumber = user.FoundingNumber,
+        ReferralCode = user.ReferralCode,
+    };
+
+    private static async Task ValidateAsync<T>(IValidator<T> validator, T request, CancellationToken ct)
+    {
+        var result = await validator.ValidateAsync(request, ct);
+        if (!result.IsValid) throw new ValidationException(result.Errors.Select(e => e.ErrorMessage).ToList());
+    }
+}
+
+/// <summary>Thrown by the repository when a refresh token was rotated concurrently by another request.</summary>
+public sealed class RefreshTokenConcurrencyException : Exception
+{
+    public RefreshTokenConcurrencyException() : base("Refresh token was already rotated") { }
+}

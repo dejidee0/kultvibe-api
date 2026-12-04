@@ -1,5 +1,6 @@
 using KultVibe.Domain.Common;
 using KultVibe.Domain.Entities;
+using KultVibe.Domain.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace KultVibe.Infrastructure.Persistence;
@@ -10,8 +11,35 @@ public class ApplicationDbContext : DbContext
 
     public DbSet<WaitlistEntry> WaitlistEntries => Set<WaitlistEntry>();
 
-    // Phase 2+: Users, RefreshTokens, OtpCodes, ...
-    // Phase 3+: Tournaments, Matches, Transactions, ...
+    // Identity module (Phase 2)
+    public DbSet<User> Users => Set<User>();
+    public DbSet<UserRole> UserRoles => Set<UserRole>();
+    public DbSet<OtpCode> OtpCodes => Set<OtpCode>();
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+    public DbSet<ExternalLogin> ExternalLogins => Set<ExternalLogin>();
+    public DbSet<OAuthFlow> OAuthFlows => Set<OAuthFlow>();
+
+    // Profiles, Compete, Notifications, Admin and AI modules (Phase 2, Prompt 3)
+    public DbSet<KultVibe.Domain.Compete.RankThreshold> RankThresholds => Set<KultVibe.Domain.Compete.RankThreshold>();
+    public DbSet<KultVibe.Domain.Compete.PlayerRating> PlayerRatings => Set<KultVibe.Domain.Compete.PlayerRating>();
+    public DbSet<KultVibe.Domain.Compete.EloHistory> EloHistory => Set<KultVibe.Domain.Compete.EloHistory>();
+    public DbSet<KultVibe.Domain.Compete.Tournament> Tournaments => Set<KultVibe.Domain.Compete.Tournament>();
+    public DbSet<KultVibe.Domain.Compete.TournamentRegistration> TournamentRegistrations => Set<KultVibe.Domain.Compete.TournamentRegistration>();
+    public DbSet<KultVibe.Domain.Compete.Match> Matches => Set<KultVibe.Domain.Compete.Match>();
+    public DbSet<KultVibe.Domain.Profiles.Team> Teams => Set<KultVibe.Domain.Profiles.Team>();
+    public DbSet<KultVibe.Domain.Profiles.TeamMember> TeamMembers => Set<KultVibe.Domain.Profiles.TeamMember>();
+    public DbSet<KultVibe.Domain.Profiles.TeamInvite> TeamInvites => Set<KultVibe.Domain.Profiles.TeamInvite>();
+    public DbSet<KultVibe.Domain.Profiles.AchievementDefinition> AchievementDefinitions => Set<KultVibe.Domain.Profiles.AchievementDefinition>();
+    public DbSet<KultVibe.Domain.Profiles.UserAchievement> UserAchievements => Set<KultVibe.Domain.Profiles.UserAchievement>();
+    public DbSet<KultVibe.Domain.Profiles.Notification> Notifications => Set<KultVibe.Domain.Profiles.Notification>();
+    public DbSet<KultVibe.Domain.Profiles.Referral> Referrals => Set<KultVibe.Domain.Profiles.Referral>();
+    public DbSet<KultVibe.Domain.Admin.AuditLog> AuditLogs => Set<KultVibe.Domain.Admin.AuditLog>();
+    public DbSet<KultVibe.Domain.Admin.AppSetting> AppSettings => Set<KultVibe.Domain.Admin.AppSetting>();
+    public DbSet<KultVibe.Domain.Admin.AiUsage> AiUsage => Set<KultVibe.Domain.Admin.AiUsage>();
+    public DbSet<KultVibe.Domain.Admin.AiBudget> AiBudgets => Set<KultVibe.Domain.Admin.AiBudget>();
+    public DbSet<KultVibe.Domain.Admin.SmsDeliveryEvent> SmsDeliveryEvents => Set<KultVibe.Domain.Admin.SmsDeliveryEvent>();
+
+    // Phase 3+: Transactions, ...
     // Each phase adds its DbSets here plus a matching IEntityTypeConfiguration in Persistence/Configurations.
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
