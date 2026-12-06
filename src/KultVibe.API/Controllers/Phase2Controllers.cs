@@ -263,6 +263,14 @@ public class TournamentsController : ControllerBase
     public async Task<IActionResult> List([FromQuery] TournamentFilter filter, CancellationToken ct)
         => Ok(ApiResponse<PagedResult<TournamentListItemDto>>.SuccessResponse(await _tournaments.ListAsync(filter, ct)));
 
+    /// <summary>The featured tournament (homepage banner) while it is open or in progress; data is null otherwise.</summary>
+    [HttpGet("featured")]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
+    [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any)]
+    [ProducesResponseType(typeof(ApiResponse<TournamentListItemDto?>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Featured(CancellationToken ct)
+        => Ok(ApiResponse<TournamentListItemDto?>.SuccessResponse(await _tournaments.FeaturedAsync(ct)));
+
     [HttpGet("{id:guid}")]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
@@ -389,6 +397,46 @@ public class AdminPhase2Controller : ControllerBase
     public async Task<IActionResult> UpdateTournament(Guid id, [FromBody] SaveTournamentRequest request, [FromServices] ITournamentService tournaments, CancellationToken ct)
         => Ok(ApiResponse<TournamentDetailDto>.SuccessResponse(await tournaments.UpdateAsync(id, request, this.Actor(), ct), "Tournament saved"));
 
+    /// <summary>Admin view of one tournament (includes the group link).</summary>
+    [HttpGet("tournaments/{id:guid}")]
+    [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetTournament(Guid id, [FromServices] ITournamentService tournaments, CancellationToken ct)
+        => Ok(ApiResponse<TournamentDetailDto>.SuccessResponse(await tournaments.GetForAdminAsync(id, ct)));
+
+    /// <summary>"Mark winner": sets 1st (required), 2nd and 3rd, completes the tournament and awards placement achievements.</summary>
+    [HttpPost("tournaments/{id:guid}/places")]
+    [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> MarkPlaces(Guid id, [FromBody] MarkPlacesRequest request, [FromServices] ITournamentService tournaments, CancellationToken ct)
+        => Ok(ApiResponse<TournamentDetailDto>.SuccessResponse(await tournaments.MarkPlacesAsync(id, request, this.Actor(), ct), "Places saved"));
+
+    /// <summary>Registered players as CSV (handle, email, verified phone, city, registration time). Admin only.</summary>
+    [HttpGet("tournaments/{id:guid}/registrations.csv")]
+    [Produces("text/csv")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ExportRegistrations(Guid id, [FromServices] ITournamentService tournaments, CancellationToken ct)
+    {
+        var csv = await tournaments.ExportRegistrationsCsvAsync(id, this.Actor(), ct);
+        Response.Headers.CacheControl = "no-store";
+        // UTF-8 with BOM so Excel shows ₦ and accented names correctly.
+        return File(System.Text.Encoding.UTF8.GetPreamble().Concat(System.Text.Encoding.UTF8.GetBytes(csv)).ToArray(), "text/csv; charset=utf-8", $"registrations-{id:N}.csv");
+    }
+
+    [HttpPost("tournaments/{id:guid}/sponsor-logo/signature")]
+    [ProducesResponseType(typeof(ApiResponse<AvatarUploadSignatureDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SponsorLogoSignature(Guid id, [FromServices] ISponsorLogoService logos, CancellationToken ct)
+        => Ok(ApiResponse<AvatarUploadSignatureDto>.SuccessResponse(await logos.CreateSignatureAsync(id, ct)));
+
+    [HttpPut("tournaments/{id:guid}/sponsor-logo")]
+    [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> ConfirmSponsorLogo(Guid id, [FromBody] SponsorLogoConfirmRequest request, [FromServices] ISponsorLogoService logos, CancellationToken ct)
+        => Ok(ApiResponse<TournamentDetailDto>.SuccessResponse(await logos.ConfirmAsync(id, request, this.Actor(), ct), "Logo saved"));
+
+    [HttpDelete("tournaments/{id:guid}/sponsor-logo")]
+    [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> RemoveSponsorLogo(Guid id, [FromServices] ISponsorLogoService logos, CancellationToken ct)
+        => Ok(ApiResponse<TournamentDetailDto>.SuccessResponse(await logos.RemoveAsync(id, this.Actor(), ct), "Logo removed"));
+
     /// <summary>Record a result: both ratings, history and the audit row in one transaction; raises MatchConfirmed.</summary>
     [HttpPost("matches")]
     [ProducesResponseType(typeof(ApiResponse<MatchSummaryDto>), StatusCodes.Status201Created)]
@@ -440,6 +488,18 @@ public class AdminPhase2Controller : ControllerBase
     public async Task<IActionResult> SaveFoundingSettings([FromBody] UpdateFoundingSettingsRequest request, [FromServices] IAdminService admin, CancellationToken ct)
         => Ok(ApiResponse<FoundingSettingsDto>.SuccessResponse(await admin.UpdateFoundingSettingsAsync(request, this.Actor(), ct), "Saved"));
 
+    /// <summary>Accounts mode (Closed, Preview, Open) and the Preview allow-list. Takes effect within 30 seconds, no redeploy.</summary>
+    [HttpGet("settings/accounts")]
+    [ProducesResponseType(typeof(ApiResponse<AccountsSettingsDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> AccountsSettings([FromServices] IAccountsAccess access, CancellationToken ct)
+        => Ok(ApiResponse<AccountsSettingsDto>.SuccessResponse(await access.GetSettingsAsync(ct)));
+
+    [HttpPut("settings/accounts")]
+    [ProducesResponseType(typeof(ApiResponse<AccountsSettingsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> SaveAccountsSettings([FromBody] UpdateAccountsSettingsRequest request, [FromServices] IAccountsAccess access, CancellationToken ct)
+        => Ok(ApiResponse<AccountsSettingsDto>.SuccessResponse(await access.UpdateSettingsAsync(request, this.Actor(), ct), "Saved"));
+
     [HttpGet("audit")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<AuditLogDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Audit([FromServices] IAdminService admin, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
@@ -455,4 +515,27 @@ public class AdminPhase2Controller : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<AiBudgetDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> SaveAiBudget(string feature, [FromBody] SaveAiBudgetRequest request, [FromServices] IAdminService admin, CancellationToken ct)
         => Ok(ApiResponse<AiBudgetDto>.SuccessResponse(await admin.SaveAiBudgetAsync(feature, request, this.Actor(), ct), "Saved"));
+}
+
+/// <summary>Runtime switches for the web app. Public and cacheable: changing the accounts mode needs no Vercel redeploy.</summary>
+[ApiController]
+[Route("api/public")]
+public class PublicConfigController : ControllerBase
+{
+    [HttpGet("config")]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
+    [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any)]
+    [ProducesResponseType(typeof(ApiResponse<PublicConfigDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Config([FromServices] IAccountsAccess access, [FromServices] Microsoft.Extensions.Options.IOptions<AccountFeatures> features, CancellationToken ct)
+    {
+        var mode = await access.GetModeAsync(ct);
+        var f = features.Value;
+        return Ok(ApiResponse<PublicConfigDto>.SuccessResponse(new PublicConfigDto
+        {
+            AccountsMode = mode.ToString(),
+            PhoneVerification = f.PhoneVerification,
+            OAuthGoogle = mode == AccountsMode.Open && f.OAuthGoogle,
+            OAuthDiscord = mode == AccountsMode.Open && f.OAuthDiscord,
+        }));
+    }
 }

@@ -24,6 +24,8 @@ public sealed class PublicProfileDto
     public AchievementDto[] Achievements { get; init; } = Array.Empty<AchievementDto>();
     public MatchSummaryDto[] RecentMatches { get; init; } = Array.Empty<MatchSummaryDto>();
     public TeamSummaryDto[] Teams { get; init; } = Array.Empty<TeamSummaryDto>();
+    /// <summary>Podium finishes (newest first).</summary>
+    public Compete.PlayerPlacementDto[] Placements { get; init; } = Array.Empty<Compete.PlayerPlacementDto>();
 }
 
 /// <summary>Short form used wherever a handle appears (leaderboards, rosters, search).</summary>
@@ -186,6 +188,8 @@ public interface IAchievementService
     Task<AchievementDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     /// <summary>Records newly completed achievements and notifies the user.</summary>
     Task EvaluateAsync(Guid userId, CancellationToken ct = default);
+    /// <summary>After an admin correction: removes the given achievements if the user no longer qualifies.</summary>
+    Task RevokeUnearnedAsync(Guid userId, IReadOnlyCollection<string> keys, CancellationToken ct = default);
 }
 
 // ---- Referrals ----

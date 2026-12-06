@@ -353,6 +353,16 @@ public sealed class AchievementService : IAchievementService
             await _notifications.NotifyAsync(userId, "Achievement", $"Achievement unlocked: {d.Name}", d.Description, "/dashboard", ct: ct);
     }
 
+    public async Task RevokeUnearnedAsync(Guid userId, IReadOnlyCollection<string> keys, CancellationToken ct = default)
+    {
+        var defs = await _db.AchievementDefinitions.AsNoTracking().Where(d => keys.Contains(d.Key)).ToListAsync(ct);
+        if (defs.Count == 0) return;
+        var metrics = await MetricsAsync(userId, ct);
+        var lost = defs.Where(d => metrics[d.Metric] < d.Target).Select(d => d.Key).ToList();
+        if (lost.Count == 0) return;
+        await _db.UserAchievements.Where(a => a.UserId == userId && lost.Contains(a.AchievementKey)).ExecuteDeleteAsync(ct);
+    }
+
     private async Task<Dictionary<AchievementMetric, int>> MetricsAsync(Guid userId, CancellationToken ct)
     {
         var matches = await CompeteQueries.LiveMatches(_db).Where(m => m.PlayerAId == userId || m.PlayerBId == userId)
@@ -367,6 +377,10 @@ public sealed class AchievementService : IAchievementService
             [AchievementMetric.StreakDays] = streak.Longest,
             [AchievementMetric.TournamentsJoined] = await _db.TournamentRegistrations.CountAsync(r => r.UserId == userId, ct),
             [AchievementMetric.Referrals] = await _db.Referrals.CountAsync(r => r.ReferrerUserId == userId && r.ConvertedAt != null, ct),
+            [AchievementMetric.TournamentPodiums] = await _db.TournamentPlacements.CountAsync(p => p.UserId == userId, ct),
+            [AchievementMetric.TournamentWins] = await _db.TournamentPlacements.CountAsync(p => p.UserId == userId && p.Place == 1, ct),
+            [AchievementMetric.FoundersCupWins] = await _db.TournamentPlacements.Where(p => p.UserId == userId && p.Place == 1)
+                .Join(_db.Tournaments, p => p.TournamentId, t => t.Id, (p, t) => t.Title).CountAsync(title => title.Contains(TournamentPlacement.FoundersCupTitle), ct),
         };
     }
 }

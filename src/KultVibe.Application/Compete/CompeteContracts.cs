@@ -144,6 +144,12 @@ public sealed class TournamentListItemDto
     public string? SponsorName { get; init; }
     public string? City { get; init; }
     public bool RegistrationOpen { get; init; }
+    public string? Platform { get; init; }
+    public DateTime? CheckInAt { get; init; }
+    public string[] PrizeBreakdown { get; init; } = Array.Empty<string>();
+    public string? SponsorLogoUrl { get; init; }
+    public bool IsFeatured { get; init; }
+    public int SpotsLeft { get; init; }
 }
 
 public sealed class TournamentDetailDto
@@ -168,6 +174,19 @@ public sealed class TournamentDetailDto
     public bool? IsRegistered { get; init; }
     public PlayerRefDto[] Players { get; init; } = Array.Empty<PlayerRefDto>();
     public MatchSummaryDto[] Matches { get; init; } = Array.Empty<MatchSummaryDto>();
+    public string? Platform { get; init; }
+    public DateTime? CheckInAt { get; init; }
+    /// <summary>Prize lines ("1st: ₦50,000").</summary>
+    public string[] PrizeBreakdown { get; init; } = Array.Empty<string>();
+    /// <summary>Group link: only for registered players and admins, null for everyone else.</summary>
+    public string? CommunityLink { get; init; }
+    /// <summary>True when a link exists, so the page can say "register to see the group link".</summary>
+    public bool HasCommunityLink { get; init; }
+    public string? SponsorLogoUrl { get; init; }
+    public bool IsFeatured { get; init; }
+    public int SpotsLeft { get; init; }
+    /// <summary>1st, 2nd and 3rd once an admin marks the winners; empty before.</summary>
+    public TournamentPlacementDto[] Placements { get; init; } = Array.Empty<TournamentPlacementDto>();
 }
 
 public sealed class SaveTournamentRequest
@@ -186,6 +205,51 @@ public sealed class SaveTournamentRequest
     public string? City { get; init; }
     /// <summary>Only on update: Open, InProgress, Completed or Cancelled.</summary>
     public string? Status { get; init; }
+    /// <summary>Mobile, Console or PC.</summary>
+    public string? Platform { get; init; }
+    public DateTime? CheckInAt { get; init; }
+    /// <summary>One prize per line, up to 10 lines.</summary>
+    public string[]? PrizeBreakdown { get; init; }
+    /// <summary>https link to a WhatsApp group (chat.whatsapp.com) or Discord invite (discord.gg / discord.com).</summary>
+    public string? CommunityLink { get; init; }
+    /// <summary>Featuring one tournament un-features the previous one.</summary>
+    public bool IsFeatured { get; init; }
+}
+
+public sealed class TournamentPlacementDto
+{
+    public int Place { get; init; }
+    public PlayerRefDto Player { get; init; } = new();
+}
+
+/// <summary>Admin "Mark winner": 1st is required; 2nd and 3rd optional. Each must be a registered player.</summary>
+public sealed class MarkPlacesRequest
+{
+    public string FirstHandle { get; init; } = string.Empty;
+    public string? SecondHandle { get; init; }
+    public string? ThirdHandle { get; init; }
+}
+
+/// <summary>A podium finish on a player's profile.</summary>
+public sealed class PlayerPlacementDto
+{
+    public Guid TournamentId { get; init; }
+    public string TournamentTitle { get; init; } = string.Empty;
+    public string Game { get; init; } = string.Empty;
+    public int Place { get; init; }
+    public DateTime AwardedAt { get; init; }
+}
+
+public sealed class SponsorLogoConfirmRequest
+{
+    public string PublicId { get; init; } = string.Empty;
+}
+
+public interface ISponsorLogoService
+{
+    Task<Profiles.AvatarUploadSignatureDto> CreateSignatureAsync(Guid tournamentId, CancellationToken ct = default);
+    Task<TournamentDetailDto> ConfirmAsync(Guid tournamentId, SponsorLogoConfirmRequest request, AdminActor actor, CancellationToken ct = default);
+    Task<TournamentDetailDto> RemoveAsync(Guid tournamentId, AdminActor actor, CancellationToken ct = default);
 }
 
 public sealed class MyTournamentDto
@@ -203,6 +267,14 @@ public interface ITournamentService
     Task<MyTournamentDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     Task<TournamentDetailDto> CreateAsync(SaveTournamentRequest request, AdminActor actor, CancellationToken ct = default);
     Task<TournamentDetailDto> UpdateAsync(Guid id, SaveTournamentRequest request, AdminActor actor, CancellationToken ct = default);
+    /// <summary>The featured tournament while it is open or in progress; null otherwise (the homepage hides the banner).</summary>
+    Task<TournamentListItemDto?> FeaturedAsync(CancellationToken ct = default);
+    /// <summary>Admin view: includes the group link.</summary>
+    Task<TournamentDetailDto> GetForAdminAsync(Guid id, CancellationToken ct = default);
+    Task<TournamentDetailDto> MarkPlacesAsync(Guid id, MarkPlacesRequest request, AdminActor actor, CancellationToken ct = default);
+    /// <summary>CSV of registered players (handle, email, verified phone, city, registration time).</summary>
+    Task<string> ExportRegistrationsCsvAsync(Guid id, AdminActor actor, CancellationToken ct = default);
+    Task<PlayerPlacementDto[]> PlacementsForUserAsync(Guid userId, CancellationToken ct = default);
 }
 
 // ---- Matches ----

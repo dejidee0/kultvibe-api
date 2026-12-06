@@ -38,6 +38,9 @@ public static class DependencyInjection
         services.AddSingleton(TimeProvider.System);
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
         services.Configure<AccountFeatures>(configuration.GetSection(AccountFeatures.SectionName));
+        services.Configure<AccountsOptions>(configuration.GetSection(AccountsOptions.SectionName));
+        services.AddMemoryCache();
+        services.AddScoped<IAccountsAccess, AccountsAccess>();
         services.Configure<OAuthOptions>(configuration.GetSection(OAuthOptions.SectionName));
         services.AddSingleton<JwtKeyMaterial>();
         services.AddSingleton<IAccessTokenIssuer, AccessTokenIssuer>();
@@ -70,6 +73,7 @@ public static class DependencyInjection
         services.AddScoped<IAccountDataService, AccountDataService>();
         services.Configure<CloudinaryOptions>(configuration.GetSection(CloudinaryOptions.SectionName));
         services.AddHttpClient<IAvatarService, CloudinaryAvatarService>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        services.AddHttpClient<ISponsorLogoService, CloudinarySponsorLogoService>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddScoped<IAdminService, AdminService>();
         services.AddScoped<IAiBudgetGuard, AiBudgetGuard>();
 
