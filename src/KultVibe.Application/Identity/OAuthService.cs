@@ -177,7 +177,7 @@ public sealed class OAuthService : IOAuthService
     {
         settings = new OAuthClient();
         client = null!;
-        if (!Enum.TryParse(provider, ignoreCase: true, out kind) || !Enum.IsDefined(kind) || !_features.AccountsOpen) return false;
+        if (!Enum.TryParse(provider, ignoreCase: true, out kind) || !Enum.IsDefined(kind) || _features.ConfiguredMode == AccountsMode.Closed) return false;
         var enabled = kind == ExternalProvider.Google ? _features.OAuthGoogle : _features.OAuthDiscord;
         settings = kind == ExternalProvider.Google ? _options.Google : _options.Discord;
         var k = kind;

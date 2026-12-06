@@ -47,6 +47,7 @@ public sealed class ProfileService : IProfileService
             Achievements = (await _achievements.ForUserAsync(user.Id, ct)).Where(a => a.Completed).ToArray(),
             RecentMatches = await _matches.ForUserAsync(user.Id, 10, ct),
             Teams = await _teams.ForUserAsync(user.Id, ct),
+            Placements = await KultVibe.Infrastructure.Compete.TournamentService.PlacementsForAsync(_db, user.Id, ct),
         };
     }
 }
@@ -309,6 +310,7 @@ public sealed class CloudinaryOptions
     public string ApiKey { get; set; } = string.Empty;
     public string ApiSecret { get; set; } = string.Empty;
     public long MaxAvatarBytes { get; set; } = 2 * 1024 * 1024;
+    public long MaxSponsorLogoBytes { get; set; } = 1024 * 1024;
 }
 
 /// <summary>
@@ -390,37 +392,65 @@ public sealed class CloudinaryAvatarService : IAvatarService
         if (!IsConfigured) throw new BusinessRuleException("Avatar uploads are not set up yet");
     }
 
-    private string Sign(SortedDictionary<string, string> parameters)
+    private string Sign(SortedDictionary<string, string> parameters) => CloudinaryApi.Sign(_options, parameters);
+
+    private Task<CloudinaryApi.Resource?> GetResourceAsync(string publicId, CancellationToken ct) => CloudinaryApi.GetResourceAsync(_http, _options, publicId, ct);
+    private Task DestroyAsync(string publicId, CancellationToken ct) => CloudinaryApi.DestroyAsync(_http, _options, _time, publicId, ct);
+}
+
+/// <summary>Signing and the two admin calls (resource lookup, destroy) shared by every signed upload.</summary>
+public static class CloudinaryApi
+{
+    public static readonly string[] ImageFormats = { "jpg", "jpeg", "png", "webp" };
+
+    public static string Sign(CloudinaryOptions options, SortedDictionary<string, string> parameters)
     {
-        var toSign = string.Join("&", parameters.Select(p => $"{p.Key}={p.Value}")) + _options.ApiSecret;
+        var toSign = string.Join("&", parameters.Select(p => $"{p.Key}={p.Value}")) + options.ApiSecret;
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(toSign))).ToLowerInvariant();
     }
 
-    private sealed class Resource
+    /// <summary>A signature that pins folder, public id and formats: the browser cannot upload anywhere else.</summary>
+    public static AvatarUploadSignatureDto CreateSignature(CloudinaryOptions options, TimeProvider time, string folder, long maxBytes)
+    {
+        var timestamp = time.GetUtcNow().ToUnixTimeSeconds();
+        var publicId = Guid.NewGuid().ToString("N");
+        var formats = string.Join(",", ImageFormats);
+        var signature = Sign(options, new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["allowed_formats"] = formats, ["folder"] = folder, ["public_id"] = publicId, ["timestamp"] = timestamp.ToString(),
+        });
+        return new AvatarUploadSignatureDto
+        {
+            UploadUrl = $"https://api.cloudinary.com/v1_1/{options.CloudName}/image/upload", ApiKey = options.ApiKey, Timestamp = timestamp,
+            Signature = signature, Folder = folder, PublicId = publicId, AllowedFormats = formats, MaxBytes = maxBytes,
+        };
+    }
+
+    public sealed class Resource
     {
         [JsonPropertyName("bytes")] public long Bytes { get; set; }
         [JsonPropertyName("format")] public string? Format { get; set; }
         [JsonPropertyName("version")] public long Version { get; set; }
     }
 
-    private async Task<Resource?> GetResourceAsync(string publicId, CancellationToken ct)
+    public static async Task<Resource?> GetResourceAsync(HttpClient http, CloudinaryOptions options, string publicId, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"{_options.CloudName}/resources/image/upload/{Uri.EscapeDataString(publicId).Replace("%2F", "/")}");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_options.ApiKey}:{_options.ApiSecret}")));
-        using var res = await _http.SendAsync(req, ct);
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{options.CloudName}/resources/image/upload/{Uri.EscapeDataString(publicId).Replace("%2F", "/")}");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{options.ApiKey}:{options.ApiSecret}")));
+        using var res = await http.SendAsync(req, ct);
         if (res.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
         res.EnsureSuccessStatusCode();
         return await res.Content.ReadFromJsonAsync<Resource>(cancellationToken: ct);
     }
 
-    private async Task DestroyAsync(string publicId, CancellationToken ct)
+    public static async Task DestroyAsync(HttpClient http, CloudinaryOptions options, TimeProvider time, string publicId, CancellationToken ct)
     {
-        var timestamp = _time.GetUtcNow().ToUnixTimeSeconds().ToString();
-        var signature = Sign(new SortedDictionary<string, string>(StringComparer.Ordinal) { ["public_id"] = publicId, ["timestamp"] = timestamp });
+        var timestamp = time.GetUtcNow().ToUnixTimeSeconds().ToString();
+        var signature = Sign(options, new SortedDictionary<string, string>(StringComparer.Ordinal) { ["public_id"] = publicId, ["timestamp"] = timestamp });
         using var content = new FormUrlEncodedContent(new Dictionary<string, string>
         {
-            ["public_id"] = publicId, ["timestamp"] = timestamp, ["api_key"] = _options.ApiKey, ["signature"] = signature,
+            ["public_id"] = publicId, ["timestamp"] = timestamp, ["api_key"] = options.ApiKey, ["signature"] = signature,
         });
-        using var res = await _http.PostAsync($"{_options.CloudName}/image/destroy", content, ct);
+        using var res = await http.PostAsync($"{options.CloudName}/image/destroy", content, ct);
     }
 }

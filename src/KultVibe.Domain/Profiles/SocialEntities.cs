@@ -63,6 +63,11 @@ public enum AchievementMetric
     StreakDays = 3,
     TournamentsJoined = 4,
     Referrals = 5,
+    /// <summary>Finished 1st, 2nd or 3rd in a tournament (admin "Mark winner").</summary>
+    TournamentPodiums = 6,
+    TournamentWins = 7,
+    /// <summary>1st place in a tournament titled "Founders Cup".</summary>
+    FoundersCupWins = 8,
 }
 
 /// <summary>An achievement anyone can earn. Rewards are described but pending: no credits in Phase 2.</summary>
@@ -76,6 +81,10 @@ public class AchievementDefinition
     public string? RewardDescription { get; set; }
     public int SortOrder { get; set; }
 
+    public const string FoundersCupChampionKey = "founders-cup-champion";
+    /// <summary>Achievements an admin correction can take back (placements are replaced as a set).</summary>
+    public static readonly string[] PlacementKeys = { "tournament-podium", "tournament-champion", FoundersCupChampionKey };
+
     public static readonly AchievementDefinition[] Defaults =
     {
         new() { Key = "first-match", Name = "First Blood", Description = "Play your first recorded match.", Metric = AchievementMetric.MatchesPlayed, Target = 1, RewardDescription = "Profile badge", SortOrder = 1 },
@@ -85,6 +94,9 @@ public class AchievementDefinition
         new() { Key = "streak-7", Name = "Week Locked", Description = "Play on 7 days in a row.", Metric = AchievementMetric.StreakDays, Target = 7, RewardDescription = "Profile badge", SortOrder = 5 },
         new() { Key = "first-tournament", Name = "Entered The Arena", Description = "Register for a tournament.", Metric = AchievementMetric.TournamentsJoined, Target = 1, RewardDescription = "Profile badge", SortOrder = 6 },
         new() { Key = "recruiter-5", Name = "Squad Builder", Description = "Bring 5 friends who verify their accounts.", Metric = AchievementMetric.Referrals, Target = 5, RewardDescription = "Reward pending", SortOrder = 7 },
+        new() { Key = "tournament-podium", Name = "Podium Finish", Description = "Finish 1st, 2nd or 3rd in a tournament.", Metric = AchievementMetric.TournamentPodiums, Target = 1, RewardDescription = "Profile badge", SortOrder = 8 },
+        new() { Key = "tournament-champion", Name = "Champion", Description = "Win a tournament.", Metric = AchievementMetric.TournamentWins, Target = 1, RewardDescription = "Profile badge", SortOrder = 9 },
+        new() { Key = FoundersCupChampionKey, Name = "Founders Cup Champion", Description = "Win the KultVibe Founders Cup.", Metric = AchievementMetric.FoundersCupWins, Target = 1, RewardDescription = "Profile badge", SortOrder = 10 },
     };
 }
 

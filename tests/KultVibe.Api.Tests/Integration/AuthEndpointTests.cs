@@ -54,7 +54,7 @@ public class AuthEndpointTests : IClassFixture<KultVibeApiFactory>
         var badEmail = await client.RegisterAsync("nope", AuthHelpers.Password);
         Assert.Contains("Please enter a valid email address", (await badEmail.BodyAsync<object>()).Errors!);
 
-        var brand = await client.PostAsJsonAsync("/api/auth/register", new { email = AuthHelpers.NewEmail(), password = AuthHelpers.Password, userType = "Brand" });
+        var brand = await client.PostAsJsonAsync("/api/auth/register", new { email = AuthHelpers.NewEmail(), password = AuthHelpers.Password, userType = "Brand", acceptTerms = true });
         Assert.Contains("Company name is required for brands", (await brand.BodyAsync<object>()).Errors!);
 
         // A long passphrase with no digits is fine (TDD 9: length only).
@@ -67,9 +67,9 @@ public class AuthEndpointTests : IClassFixture<KultVibeApiFactory>
     {
         var handle = AuthHelpers.NewHandle();
         var client = _factory.CreateHttpsClient();
-        var first = await client.PostAsJsonAsync("/api/auth/register", new { email = AuthHelpers.NewEmail(), password = AuthHelpers.Password, handle });
+        var first = await client.PostAsJsonAsync("/api/auth/register", new { email = AuthHelpers.NewEmail(), password = AuthHelpers.Password, handle, acceptTerms = true });
         Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
-        var second = await client.PostAsJsonAsync("/api/auth/register", new { email = AuthHelpers.NewEmail(), password = AuthHelpers.Password, handle = handle.ToUpperInvariant() });
+        var second = await client.PostAsJsonAsync("/api/auth/register", new { email = AuthHelpers.NewEmail(), password = AuthHelpers.Password, handle = handle.ToUpperInvariant(), acceptTerms = true });
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
         Assert.Equal("This handle is taken", (await second.BodyAsync<object>()).Message);
     }

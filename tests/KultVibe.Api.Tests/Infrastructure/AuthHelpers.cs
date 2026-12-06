@@ -15,7 +15,7 @@ public static class AuthHelpers
     public static string NewHandle() => $"u{Guid.NewGuid():N}"[..16];
 
     public static Task<HttpResponseMessage> RegisterAsync(this HttpClient client, string email, string password = Password, object? extra = null)
-        => client.PostAsJsonAsync("/api/auth/register", extra ?? new { email, password });
+        => client.PostAsJsonAsync("/api/auth/register", extra ?? new { email, password, acceptTerms = true });
 
     /// <summary>Registers, reads the emailed code and verifies: returns a signed-in session.</summary>
     public static async Task<AuthResponse> SignUpAsync(this HttpClient client, KultVibeApiFactory factory, string? email = null, string password = Password)

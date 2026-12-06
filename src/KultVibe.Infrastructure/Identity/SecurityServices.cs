@@ -45,10 +45,10 @@ public sealed class JwtKeyMaterial
         {
             root = Encoding.UTF8.GetBytes(secret);
         }
-        else if (features.Value.AccountsOpen)
+        else if (features.Value.ConfiguredMode != AccountsMode.Closed)
         {
             throw new InvalidOperationException(
-                $"Jwt:Secret must be at least {MinSecretLength} characters when Features:AccountsOpen is true.");
+                $"Jwt:Secret must be at least {MinSecretLength} characters unless accounts are Closed (Features:AccountsMode).");
         }
         else
         {
