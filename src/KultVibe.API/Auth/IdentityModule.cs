@@ -141,16 +141,24 @@ public sealed class AdminAuthorizationHandler : AuthorizationHandler<AdminRequir
     public static void ForgetCachedState(IMemoryCache cache) => cache.Remove(CacheKey);
 }
 
-/// <summary>Returns 404 for every account endpoint until Features:AccountsOpen is true.</summary>
+/// <summary>
+/// Returns 404 for every account endpoint while accounts are Closed. In Preview the endpoints run and
+/// AuthService answers anyone outside the allow-list with the same 404 (see <see cref="IAccountsAccess"/>).
+/// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Method)]
 public sealed class RequiresAccountsOpenAttribute : Attribute, IAsyncActionFilter
 {
+    /// <summary>The lowest mode that lets the request through (OAuth needs Open: it has no allow-list check).</summary>
+    public AccountsMode Minimum { get; }
+
+    public RequiresAccountsOpenAttribute(AccountsMode minimum = AccountsMode.Preview) => Minimum = minimum;
+
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
-        var features = context.HttpContext.RequestServices.GetRequiredService<IOptions<AccountFeatures>>().Value;
-        if (!features.AccountsOpen)
+        var access = context.HttpContext.RequestServices.GetRequiredService<IAccountsAccess>();
+        if (await access.GetModeAsync(context.HttpContext.RequestAborted) < Minimum)
         {
-            context.Result = new NotFoundObjectResult(ApiResponse.FailureResponse("Accounts are not open yet. Join the waitlist to hear first."));
+            context.Result = new NotFoundObjectResult(ApiResponse.FailureResponse(IAccountsAccess.NotOpenMessage));
             return;
         }
         await next();

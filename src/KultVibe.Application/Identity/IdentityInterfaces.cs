@@ -80,10 +80,85 @@ public sealed class AccountFeatures
 {
     public const string SectionName = "Features";
 
-    /// <summary>Off by default: every /api/auth and /api/users endpoint answers 404 until the owner opens accounts.</summary>
+    /// <summary>
+    /// Closed, Preview or Open (Prompt 4). Replaces <see cref="AccountsOpen"/>; when empty the old boolean decides.
+    /// An admin can override it at runtime (AppSettings "Accounts:Mode"), so switching needs no redeploy.
+    /// </summary>
+    public string? AccountsMode { get; set; }
+    /// <summary>Legacy switch, read only when AccountsMode is not set.</summary>
     public bool AccountsOpen { get; set; }
     public bool OAuthGoogle { get; set; }
     public bool OAuthDiscord { get; set; }
     /// <summary>Off in production until the Termii sender ID is approved. While off, "verified" means email verified.</summary>
     public bool PhoneVerification { get; set; }
+
+    /// <summary>The mode from configuration alone (no admin override).</summary>
+    public AccountsMode ConfiguredMode =>
+        Enum.TryParse<AccountsMode>(AccountsMode, ignoreCase: true, out var mode) && Enum.IsDefined(mode)
+            ? mode
+            : AccountsOpen ? Identity.AccountsMode.Open : Identity.AccountsMode.Closed;
+}
+
+public enum AccountsMode
+{
+    /// <summary>Every account endpoint answers 404.</summary>
+    Closed = 0,
+    /// <summary>Only allow-listed emails (and admins) can register, verify and sign in.</summary>
+    Preview = 1,
+    Open = 2,
+}
+
+/// <summary>Bound from "Accounts". The seed allow-list; once an admin edits the list it lives in AppSettings.</summary>
+public sealed class AccountsOptions
+{
+    public const string SectionName = "Accounts";
+    /// <summary>Emails separated by commas, semicolons or whitespace.</summary>
+    public string? PreviewAllowList { get; set; }
+}
+
+public sealed class AccountsSettingsDto
+{
+    public string Mode { get; init; } = nameof(AccountsMode.Closed);
+    /// <summary>Where the mode comes from: "admin" (AppSettings) or "config".</summary>
+    public string ModeSource { get; init; } = "config";
+    public string[] PreviewAllowList { get; init; } = Array.Empty<string>();
+}
+
+public sealed class UpdateAccountsSettingsRequest
+{
+    /// <summary>Closed, Preview or Open. Null leaves the mode as it is.</summary>
+    public string? Mode { get; init; }
+    /// <summary>The full list; null leaves it as it is.</summary>
+    public string[]? PreviewAllowList { get; init; }
+}
+
+/// <summary>Public, cacheable runtime switches the web app reads instead of build-time flags.</summary>
+public sealed class PublicConfigDto
+{
+    public string AccountsMode { get; init; } = nameof(Identity.AccountsMode.Closed);
+    public bool PhoneVerification { get; init; }
+    public bool OAuthGoogle { get; init; }
+    public bool OAuthDiscord { get; init; }
+}
+
+/// <summary>Who may use accounts right now (Closed / Preview allow-list / Open).</summary>
+public interface IAccountsAccess
+{
+    /// <summary>The one reply everyone outside the allow-list gets, identical to Closed: no hint a list exists.</summary>
+    public const string NotOpenMessage = "Accounts are not open yet. Join the waitlist to hear first.";
+
+    Task<AccountsMode> GetModeAsync(CancellationToken ct = default);
+    /// <summary>Open: everyone. Preview: allow-listed emails and existing admins. Closed: nobody.</summary>
+    Task<bool> IsAllowedAsync(string email, CancellationToken ct = default);
+    Task<AccountsSettingsDto> GetSettingsAsync(CancellationToken ct = default);
+    Task<AccountsSettingsDto> UpdateSettingsAsync(UpdateAccountsSettingsRequest request, Common.AdminActor actor, CancellationToken ct = default);
+}
+
+public static class AccountsAccessExtensions
+{
+    public static async Task EnsureAllowedAsync(this IAccountsAccess? access, string email, CancellationToken ct = default)
+    {
+        if (access is null) return;
+        if (!await access.IsAllowedAsync(email, ct)) throw new Domain.Exceptions.NotFoundException(IAccountsAccess.NotOpenMessage);
+    }
 }

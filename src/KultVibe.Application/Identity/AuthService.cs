@@ -60,6 +60,8 @@ public sealed class AuthService : IAuthService
     private readonly IValidator<ResetPasswordRequest> _resetValidator;
     private readonly IValidator<UpdateProfileRequest> _profileValidator;
     private readonly IAccountLifecycle _lifecycle;
+    /// <summary>Null (unit tests) behaves as Open.</summary>
+    private readonly IAccountsAccess? _access;
 
     public AuthService(
         IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
@@ -67,9 +69,10 @@ public sealed class AuthService : IAuthService
         IValidator<RegisterRequest> registerValidator, IValidator<VerifyOtpRequest> verifyValidator,
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
-        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle)
+        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null)
     {
         _lifecycle = lifecycle;
+        _access = access;
         _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
         _email = email; _time = time; _logger = logger;
         _registerValidator = registerValidator; _verifyValidator = verifyValidator; _resendValidator = resendValidator;
@@ -85,6 +88,7 @@ public sealed class AuthService : IAuthService
         var email = NormalizeEmail(request.Email);
         if (!_throttle.TryRecord($"register:{email}", 5, TimeSpan.FromHours(1)))
             throw new TooManyRequestsException(TooManyAttemptsMessage);
+        await _access.EnsureAllowedAsync(email, ct);
 
         var existing = await _repo.FindUserByEmailAsync(email, ct);
         var handle = request.Handle?.Trim();
@@ -102,6 +106,13 @@ public sealed class AuthService : IAuthService
         if (request.UserType is not null) user.UserType = ParseUserType(request.UserType);
         user.CompanyName = string.IsNullOrWhiteSpace(request.CompanyName) ? user.CompanyName : request.CompanyName.Trim();
         if (request.Interests is not null) user.Interests = CanonicalInterests(request.Interests);
+        user.AcceptedTermsAt = Now;
+        user.TermsVersion = LegalTerms.Version;
+        if (request.MarketingConsent != user.MarketingConsent || (request.MarketingConsent && user.MarketingConsentAt is null))
+        {
+            user.MarketingConsent = request.MarketingConsent;
+            user.MarketingConsentAt = Now;
+        }
         if (existing is null) await _lifecycle.ApplySignupRefAsync(user, request.ReferralCode, request.Source, ct);
         if (existing is null) _repo.AddUser(user);
         await _repo.SaveChangesAsync(ct);
@@ -116,6 +127,7 @@ public sealed class AuthService : IAuthService
         var email = NormalizeEmail(request.Email);
         if (!_throttle.TryRecord($"verify:{email}", 10, TimeSpan.FromMinutes(10)))
             throw new TooManyRequestsException(TooManyAttemptsMessage);
+        await _access.EnsureAllowedAsync(email, ct);
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is null || user.IsEmailVerified || user.DeletedAt is not null)
@@ -135,6 +147,7 @@ public sealed class AuthService : IAuthService
         // Throttled per email for every address, known or not, so the reply never reveals an account.
         if (!_throttle.TryRecord($"resend:{email}", 1, ResendCooldown))
             throw new TooManyRequestsException(ResendWaitMessage);
+        await _access.EnsureAllowedAsync(email, ct);
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is not null && !user.IsEmailVerified && user.DeletedAt is null)
@@ -149,6 +162,7 @@ public sealed class AuthService : IAuthService
         var key = $"login:{email}";
         if (!_throttle.TryRecord(key, 10, TimeSpan.FromMinutes(15)))
             throw new TooManyRequestsException(TooManyAttemptsMessage);
+        await _access.EnsureAllowedAsync(email, ct);
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is null || user.DeletedAt is not null || user.PasswordHash is null)
@@ -195,7 +209,8 @@ public sealed class AuthService : IAuthService
         if (!current.IsActive(Now)) throw new UnauthorizedException(SessionExpiredMessage);
 
         var user = await _repo.FindUserByIdAsync(current.UserId, ct);
-        if (user is null || user.DeletedAt is not null || !user.IsEmailVerified)
+        if (user is null || user.DeletedAt is not null || !user.IsEmailVerified
+            || (_access is not null && !await _access.IsAllowedAsync(user.Email, ct)))
         {
             await _repo.RevokeFamilyAsync(current.FamilyId, "user-unavailable", Now, ct);
             await _repo.SaveChangesAsync(ct);
@@ -220,6 +235,7 @@ public sealed class AuthService : IAuthService
         await ValidateAsync(_forgotValidator, request, ct);
         var email = NormalizeEmail(request.Email);
         var generic = new GenericAuthMessage { Message = ResetSentMessage };
+        await _access.EnsureAllowedAsync(email, ct);
         // Over the limit we quietly send nothing; the reply never changes.
         if (!_throttle.TryRecord($"forgot:{email}", 5, TimeSpan.FromHours(1))) return generic;
 
@@ -235,6 +251,7 @@ public sealed class AuthService : IAuthService
         var email = NormalizeEmail(request.Email);
         if (!_throttle.TryRecord($"reset:{email}", 10, TimeSpan.FromMinutes(10)))
             throw new TooManyRequestsException(TooManyAttemptsMessage);
+        await _access.EnsureAllowedAsync(email, ct);
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is null || user.DeletedAt is not null) throw new ValidationException(InvalidCodeMessage);
@@ -282,6 +299,11 @@ public sealed class AuthService : IAuthService
         if (request.Bio is not null) user.Bio = string.IsNullOrWhiteSpace(request.Bio) ? null : request.Bio.Trim();
         if (request.MainGame is not null) user.MainGame = string.IsNullOrWhiteSpace(request.MainGame) ? null : request.MainGame.Trim();
         if (request.Interests is not null) user.Interests = CanonicalInterests(request.Interests);
+        if (request.MarketingConsent is bool consent && consent != user.MarketingConsent)
+        {
+            user.MarketingConsent = consent;
+            user.MarketingConsentAt = Now;
+        }
         if (request.CompleteOnboarding == true)
         {
             if (string.IsNullOrWhiteSpace(user.Handle)) throw new ValidationException("Handle is required");
@@ -429,6 +451,8 @@ public sealed class AuthService : IAuthService
         IsFoundingMember = user.IsFoundingMember,
         FoundingNumber = user.FoundingNumber,
         ReferralCode = user.ReferralCode,
+        MarketingConsent = user.MarketingConsent,
+        TermsVersion = user.TermsVersion,
     };
 
     private static async Task ValidateAsync<T>(IValidator<T> validator, T request, CancellationToken ct)
