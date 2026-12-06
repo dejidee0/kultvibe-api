@@ -45,6 +45,10 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.HasIndex(u => u.Source);
         builder.HasIndex(u => u.City);
 
+        // Prompt 4 consent columns (nullable or defaulted: additive).
+        builder.Property(u => u.TermsVersion).HasMaxLength(20);
+        builder.Property(u => u.MarketingConsent).HasDefaultValue(false);
+
         builder.HasMany(u => u.Roles).WithOne().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Cascade);
         builder.Navigation(u => u.Roles).AutoInclude();
     }

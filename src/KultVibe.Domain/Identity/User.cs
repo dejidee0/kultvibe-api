@@ -60,6 +60,12 @@ public class User : BaseEntity
     /// <summary>Acquisition channel from ?ref= (see WaitlistEntry.Source).</summary>
     public string? Source { get; set; }
 
+    // Consent (Prompt 4). Terms acceptance is required to register; marketing is opt-in.
+    public DateTime? AcceptedTermsAt { get; set; }
+    public string? TermsVersion { get; set; }
+    public bool MarketingConsent { get; set; }
+    public DateTime? MarketingConsentAt { get; set; }
+
     public DateTime? EmailVerifiedAt { get; set; }
     public DateTime? OnboardedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }

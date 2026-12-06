@@ -440,9 +440,16 @@ namespace KultVibe.Infrastructure.Migrations
                     b.Property<int>("Capacity")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("CheckInAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("City")
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("CommunityLink")
+                        .HasMaxLength(300)
+                        .HasColumnType("nvarchar(300)");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
@@ -460,8 +467,21 @@ namespace KultVibe.Infrastructure.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
+                    b.Property<bool>("IsFeatured")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<int?>("MinElo")
                         .HasColumnType("int");
+
+                    b.Property<string>("Platform")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("PrizeBreakdown")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
 
                     b.Property<string>("PrizeDescription")
                         .HasMaxLength(500)
@@ -480,6 +500,14 @@ namespace KultVibe.Infrastructure.Migrations
                     b.Property<string>("Schedule")
                         .HasMaxLength(4000)
                         .HasColumnType("nvarchar(4000)");
+
+                    b.Property<string>("SponsorLogoPublicId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("SponsorLogoUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
 
                     b.Property<string>("SponsorName")
                         .HasMaxLength(120)
@@ -505,11 +533,40 @@ namespace KultVibe.Infrastructure.Migrations
 
                     b.HasIndex("Game");
 
+                    b.HasIndex("IsFeatured")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Tournaments_Featured")
+                        .HasFilter("[IsFeatured] = 1");
+
                     b.HasIndex("Status", "StartsAt");
 
                     b.ToTable("Tournaments", null, t =>
                         {
                             t.HasCheckConstraint("CK_Tournaments_Capacity", "[RegisteredCount] >= 0 AND [RegisteredCount] <= [Capacity]");
+                        });
+                });
+
+            modelBuilder.Entity("KultVibe.Domain.Compete.TournamentPlacement", b =>
+                {
+                    b.Property<Guid>("TournamentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Place")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("AwardedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("TournamentId", "Place");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("TournamentPlacements", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_TournamentPlacements_Place", "[Place] BETWEEN 1 AND 3");
                         });
                 });
 
@@ -834,6 +891,9 @@ namespace KultVibe.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("AcceptedTermsAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("AvatarPublicId")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
@@ -902,6 +962,14 @@ namespace KultVibe.Infrastructure.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("nvarchar(40)");
 
+                    b.Property<bool>("MarketingConsent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("MarketingConsentAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<DateTime?>("OnboardedAt")
                         .HasColumnType("datetime2");
 
@@ -935,6 +1003,10 @@ namespace KultVibe.Infrastructure.Migrations
                     b.Property<string>("Source")
                         .HasMaxLength(50)
                         .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("TermsVersion")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
@@ -1098,6 +1170,36 @@ namespace KultVibe.Infrastructure.Migrations
                             RewardDescription = "Reward pending",
                             SortOrder = 7,
                             Target = 5
+                        },
+                        new
+                        {
+                            Key = "tournament-podium",
+                            Description = "Finish 1st, 2nd or 3rd in a tournament.",
+                            Metric = "TournamentPodiums",
+                            Name = "Podium Finish",
+                            RewardDescription = "Profile badge",
+                            SortOrder = 8,
+                            Target = 1
+                        },
+                        new
+                        {
+                            Key = "tournament-champion",
+                            Description = "Win a tournament.",
+                            Metric = "TournamentWins",
+                            Name = "Champion",
+                            RewardDescription = "Profile badge",
+                            SortOrder = 9,
+                            Target = 1
+                        },
+                        new
+                        {
+                            Key = "founders-cup-champion",
+                            Description = "Win the KultVibe Founders Cup.",
+                            Metric = "FoundersCupWins",
+                            Name = "Founders Cup Champion",
+                            RewardDescription = "Profile badge",
+                            SortOrder = 10,
+                            Target = 1
                         });
                 });
 
@@ -1353,6 +1455,21 @@ namespace KultVibe.Infrastructure.Migrations
 
             modelBuilder.Entity("KultVibe.Domain.Compete.PlayerRating", b =>
                 {
+                    b.HasOne("KultVibe.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("KultVibe.Domain.Compete.TournamentPlacement", b =>
+                {
+                    b.HasOne("KultVibe.Domain.Compete.Tournament", null)
+                        .WithMany()
+                        .HasForeignKey("TournamentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
                     b.HasOne("KultVibe.Domain.Identity.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")
