@@ -19,7 +19,7 @@ public static class Phase2Helpers
     {
         email ??= AuthHelpers.NewEmail();
         var client = factory.CreateHttpsClient();
-        var register = await client.PostAsJsonAsync("/api/auth/register", new { email, password = AuthHelpers.Password, referralCode, userType });
+        var register = await client.PostAsJsonAsync("/api/auth/register", new { email, password = AuthHelpers.Password, referralCode, userType, acceptTerms = true });
         Assert.Equal(HttpStatusCode.Accepted, register.StatusCode);
         var code = factory.AuthEmail.LatestCode(email) ?? throw new InvalidOperationException("No code was emailed");
         var verify = await client.PostAsJsonAsync("/api/auth/verify-otp", new { email, code });
@@ -32,9 +32,11 @@ public static class Phase2Helpers
     }
 
     /// <summary>The first admin for this factory: Basic bootstrap, then a fresh token carrying the role.</summary>
-    public static async Task<TestPlayer> CreateAdminAsync(this KultVibeApiFactory factory)
+    public static Task<TestPlayer> CreateAdminAsync(this KultVibeApiFactory factory) => factory.CreateAdminWithEmailAsync(null);
+
+    public static async Task<TestPlayer> CreateAdminWithEmailAsync(this KultVibeApiFactory factory, string? email)
     {
-        var player = await factory.CreatePlayerAsync();
+        var player = await factory.CreatePlayerAsync(email: email);
         var client = factory.CreateHttpsClient();
         using (var bootstrap = new HttpRequestMessage(HttpMethod.Post, "/api/admin/bootstrap") { Content = JsonContent.Create(new { email = player.Email }) })
         {

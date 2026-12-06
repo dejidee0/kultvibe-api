@@ -25,6 +25,7 @@ public class ApplicationDbContext : DbContext
     public DbSet<KultVibe.Domain.Compete.EloHistory> EloHistory => Set<KultVibe.Domain.Compete.EloHistory>();
     public DbSet<KultVibe.Domain.Compete.Tournament> Tournaments => Set<KultVibe.Domain.Compete.Tournament>();
     public DbSet<KultVibe.Domain.Compete.TournamentRegistration> TournamentRegistrations => Set<KultVibe.Domain.Compete.TournamentRegistration>();
+    public DbSet<KultVibe.Domain.Compete.TournamentPlacement> TournamentPlacements => Set<KultVibe.Domain.Compete.TournamentPlacement>();
     public DbSet<KultVibe.Domain.Compete.Match> Matches => Set<KultVibe.Domain.Compete.Match>();
     public DbSet<KultVibe.Domain.Profiles.Team> Teams => Set<KultVibe.Domain.Profiles.Team>();
     public DbSet<KultVibe.Domain.Profiles.TeamMember> TeamMembers => Set<KultVibe.Domain.Profiles.TeamMember>();

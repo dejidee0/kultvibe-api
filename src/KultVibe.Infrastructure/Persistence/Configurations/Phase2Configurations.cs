@@ -70,7 +70,29 @@ public class TournamentConfiguration : IEntityTypeConfiguration<Tournament>
         builder.Property(t => t.City).HasMaxLength(40);
         builder.HasIndex(t => new { t.Status, t.StartsAt });
         builder.HasIndex(t => t.Game);
+        // Prompt 4 (Founders Cup): nullable or defaulted, additive.
+        builder.Property(t => t.Platform).HasMaxLength(20);
+        builder.Property(t => t.PrizeBreakdown).HasMaxLength(1000);
+        builder.Property(t => t.CommunityLink).HasMaxLength(300);
+        builder.Property(t => t.SponsorLogoUrl).HasMaxLength(500);
+        builder.Property(t => t.SponsorLogoPublicId).HasMaxLength(200);
+        builder.Property(t => t.IsFeatured).HasDefaultValue(false);
+        // One featured tournament at a time, enforced by the database as well as the service.
+        builder.HasIndex(t => t.IsFeatured).IsUnique().HasFilter("[IsFeatured] = 1").HasDatabaseName("UX_Tournaments_Featured");
         builder.ToTable(t => t.HasCheckConstraint("CK_Tournaments_Capacity", "[RegisteredCount] >= 0 AND [RegisteredCount] <= [Capacity]"));
+    }
+}
+
+public class TournamentPlacementConfiguration : IEntityTypeConfiguration<TournamentPlacement>
+{
+    public void Configure(EntityTypeBuilder<TournamentPlacement> builder)
+    {
+        builder.ToTable("TournamentPlacements");
+        builder.HasKey(p => new { p.TournamentId, p.Place });
+        builder.HasIndex(p => p.UserId);
+        builder.HasOne<Tournament>().WithMany().HasForeignKey(p => p.TournamentId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne<User>().WithMany().HasForeignKey(p => p.UserId).OnDelete(DeleteBehavior.Restrict);
+        builder.ToTable(t => t.HasCheckConstraint("CK_TournamentPlacements_Place", "[Place] BETWEEN 1 AND 3"));
     }
 }
 

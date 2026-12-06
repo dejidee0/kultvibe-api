@@ -15,6 +15,10 @@ public sealed class RegisterRequest
     public string? ReferralCode { get; init; }
     /// <summary>Optional explicit channel; otherwise derived from ReferralCode.</summary>
     public string? Source { get; init; }
+    /// <summary>Required: "I'm 18 or older and I agree to the Terms and Privacy Policy".</summary>
+    public bool AcceptTerms { get; init; }
+    /// <summary>Optional marketing emails, off unless ticked.</summary>
+    public bool MarketingConsent { get; init; }
 }
 
 public sealed class VerifyOtpRequest
@@ -63,6 +67,8 @@ public sealed class UpdateProfileRequest
     public string? MainGame { get; init; }
     /// <summary>True on the last onboarding step.</summary>
     public bool? CompleteOnboarding { get; init; }
+    /// <summary>Marketing emails on or off. Null leaves it as it is.</summary>
+    public bool? MarketingConsent { get; init; }
 }
 
 public sealed class OAuthExchangeRequest
@@ -100,6 +106,8 @@ public sealed class UserDto
     public bool IsFoundingMember { get; init; }
     public int? FoundingNumber { get; init; }
     public string? ReferralCode { get; init; }
+    public bool MarketingConsent { get; init; }
+    public string? TermsVersion { get; init; }
 }
 
 /// <summary>Body of a successful sign-in. The refresh token is never in a body: it is an HttpOnly cookie.</summary>
@@ -117,4 +125,13 @@ public sealed record AuthSession(AuthResponse Response, string RefreshToken, Dat
 public sealed class GenericAuthMessage
 {
     public string Message { get; init; } = string.Empty;
+}
+
+/// <summary>The Terms and Privacy Policy a new account accepts (docs/legal in Kultvibe-web).</summary>
+public static class LegalTerms
+{
+    /// <summary>Publish date of the accepted version; the web app shows the same date as "Last updated".</summary>
+    public const string Version = "2026-12-06";
+    /// <summary>Stable text: the register form maps "Terms" in a 400 to the consent checkbox.</summary>
+    public const string MustAcceptMessage = "Confirm you're 18 or older and accept the Terms and Privacy Policy";
 }

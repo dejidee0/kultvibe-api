@@ -69,8 +69,34 @@ public class Tournament : BaseEntity
     public string? City { get; set; }
     public Guid CreatedByUserId { get; set; }
 
+    // Founders Cup support (Prompt 4). All nullable or defaulted: additive.
+    /// <summary>Mobile, Console or PC.</summary>
+    public string? Platform { get; set; }
+    public DateTime? CheckInAt { get; set; }
+    /// <summary>Prize lines as typed, one per line ("1st: ₦50,000").</summary>
+    public string? PrizeBreakdown { get; set; }
+    /// <summary>WhatsApp or Discord group. Only registered players and admins see it.</summary>
+    public string? CommunityLink { get; set; }
+    public string? SponsorLogoUrl { get; set; }
+    public string? SponsorLogoPublicId { get; set; }
+    /// <summary>At most one tournament is featured (filtered unique index); the homepage banner shows it.</summary>
+    public bool IsFeatured { get; set; }
+
     public bool RegistrationOpen(DateTime now)
         => Status == TournamentStatus.Open && now < RegistrationDeadline && RegisteredCount < Capacity;
+}
+
+/// <summary>1st, 2nd and 3rd place, set by an admin ("Mark winner"). Replaced as a set, never edited in place.</summary>
+public class TournamentPlacement
+{
+    public Guid TournamentId { get; set; }
+    /// <summary>1, 2 or 3.</summary>
+    public int Place { get; set; }
+    public Guid UserId { get; set; }
+    public DateTime AwardedAt { get; set; }
+
+    public const string FoundersCupTitle = "Founders Cup";
+    public static bool IsFoundersCup(string title) => title.Contains(FoundersCupTitle, StringComparison.OrdinalIgnoreCase);
 }
 
 public class TournamentRegistration

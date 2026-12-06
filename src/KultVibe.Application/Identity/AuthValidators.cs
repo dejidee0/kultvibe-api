@@ -57,6 +57,7 @@ public sealed class RegisterRequestValidator : AbstractValidator<RegisterRequest
         RuleFor(x => x.Interests).ValidInterests();
         RuleFor(x => x.ReferralCode).MaximumLength(40);
         RuleFor(x => x.Source).MaximumLength(50);
+        RuleFor(x => x.AcceptTerms).Equal(true).WithMessage(LegalTerms.MustAcceptMessage);
     }
 }
 

@@ -36,7 +36,7 @@ public class AuthServiceTests
     private async Task<(string Email, string Code)> RegisterAsync()
     {
         var email = AuthHelpers.NewEmail();
-        await _auth.RegisterAsync(new RegisterRequest { Email = email, Password = AuthHelpers.Password }, "1.1.1.1");
+        await _auth.RegisterAsync(new RegisterRequest { Email = email, Password = AuthHelpers.Password, AcceptTerms = true }, "1.1.1.1");
         return (email, _email.LatestCode(email)!);
     }
 

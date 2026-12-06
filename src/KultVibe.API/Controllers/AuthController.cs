@@ -162,7 +162,7 @@ public class UsersController : ControllerBase
 /// <summary>Google and Discord sign-in. Off until Features:OAuthGoogle / Features:OAuthDiscord and client IDs are set.</summary>
 [ApiController]
 [Route("api/auth/oauth")]
-[RequiresAccountsOpen]
+[RequiresAccountsOpen(AccountsMode.Open)]
 public class OAuthController : ControllerBase
 {
     private readonly IOAuthService _oauth;
