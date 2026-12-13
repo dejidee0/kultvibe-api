@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using KultVibe.API.Auth;
 using KultVibe.API.Middleware;
+using KultVibe.API.Security;
 using KultVibe.API.Realtime;
 using KultVibe.Application;
 using KultVibe.Infrastructure;
@@ -24,6 +25,7 @@ builder.AddIdentityModule();
 // ---- Profiles, Compete, Notifications (SignalR), Admin and AI modules (Phase 2, Prompt 3) ----
 builder.AddPhase2Module();
 builder.AddGlobalRateLimits();
+builder.AddCloudflareOriginLock();
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
@@ -200,6 +202,9 @@ app.UseWhen(context => context.Request.Path.StartsWithSegments("/.well-known"), 
         return Task.CompletedTask;
     });
 });
+
+// Origin lock (Features:CloudflareOnly, off by default) and the real client IP behind Cloudflare.
+app.UseCloudflareOriginLock();
 
 if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
 {
