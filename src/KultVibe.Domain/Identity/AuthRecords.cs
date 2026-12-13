@@ -25,8 +25,10 @@ public class OtpCode : BaseEntity
     public int Attempts { get; set; }
     public DateTime? ConsumedAt { get; set; }
 
-    /// <summary>Phone codes only: the number (234XXXXXXXXXX) the code was sent to.</summary>
+    /// <summary>Legacy plaintext destination; no longer written (see <see cref="DestinationEncrypted"/>).</summary>
     public string? Destination { get; set; }
+    /// <summary>Phone codes only: the number the code was sent to, encrypted with Data Protection.</summary>
+    public string? DestinationEncrypted { get; set; }
     /// <summary>Phone codes only: provider message id and the latest delivery status from its webhook.</summary>
     public string? ProviderMessageId { get; set; }
     public string? DeliveryStatus { get; set; }
@@ -43,9 +45,13 @@ public class OtpCode : BaseEntity
 public class RefreshToken : BaseEntity
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromDays(7);
+    /// <summary>Admins and referees: 24 hours from sign-in, not extended by rotation.</summary>
+    public static readonly TimeSpan PrivilegedLifetime = TimeSpan.FromHours(24);
 
     public Guid UserId { get; set; }
     public string TokenHash { get; set; } = string.Empty;
+    /// <summary>When this session last completed an MFA (TOTP or recovery code) check. Copied on rotation.</summary>
+    public DateTime? MfaVerifiedAt { get; set; }
 
     /// <summary>All tokens descended from one sign-in share a family.</summary>
     public Guid FamilyId { get; set; }
@@ -72,7 +78,10 @@ public class ExternalLogin : BaseEntity
 {
     public Guid UserId { get; set; }
     public ExternalProvider Provider { get; set; }
+    /// <summary>Keyed hash of the provider's user id (Prompt 5): lookups work, the raw id is never stored in clear.</summary>
     public string ProviderUserId { get; set; } = string.Empty;
+    /// <summary>The provider's user id encrypted with Data Protection.</summary>
+    public string? ProviderUserIdEncrypted { get; set; }
     public string? Email { get; set; }
 }
 
@@ -95,4 +104,33 @@ public class OAuthFlow : BaseEntity
     public string? ExchangeCodeHash { get; set; }
     public DateTime? ExchangeExpiresAt { get; set; }
     public DateTime? ConsumedAt { get; set; }
+}
+
+/// <summary>
+/// TOTP (RFC 6238) for admins and referees. The shared secret is encrypted with Data Protection.
+/// A pending secret exists between "enrol" and the first confirmed code.
+/// </summary>
+public class UserMfa
+{
+    public Guid UserId { get; set; }
+    public string? SecretEncrypted { get; set; }
+    public string? PendingSecretEncrypted { get; set; }
+    public DateTime? PendingCreatedAt { get; set; }
+    public DateTime? EnabledAt { get; set; }
+    /// <summary>The last accepted 30-second step: a code can never be used twice.</summary>
+    public long LastUsedStep { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAt { get; set; }
+
+    public bool IsEnabled => EnabledAt.HasValue && SecretEncrypted is not null;
+}
+
+/// <summary>One of ten single-use recovery codes. Only a keyed hash is stored.</summary>
+public class MfaRecoveryCode
+{
+    public long Id { get; set; }
+    public Guid UserId { get; set; }
+    public string CodeHash { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UsedAt { get; set; }
 }

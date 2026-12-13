@@ -36,6 +36,14 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(u => u.MainGame).HasMaxLength(40);
         builder.Property(u => u.Phone).HasMaxLength(13);
         builder.HasIndex(u => u.Phone).IsUnique().HasFilter("[Phone] IS NOT NULL");
+        // Prompt 5: encrypted phone plus a keyed hash for uniqueness (additive).
+        builder.Property(u => u.PhoneEncrypted).HasMaxLength(1000);
+        builder.Property(u => u.PhoneHash).HasMaxLength(64);
+        builder.HasIndex(u => u.PhoneHash).IsUnique().HasFilter("[PhoneHash] IS NOT NULL");
+        // Prompt 5: encrypted phone plus a keyed hash for uniqueness (additive).
+        builder.Property(u => u.PhoneEncrypted).HasMaxLength(1000);
+        builder.Property(u => u.PhoneHash).HasMaxLength(64);
+        builder.HasIndex(u => u.PhoneHash).IsUnique().HasFilter("[PhoneHash] IS NOT NULL");
         builder.Property(u => u.IsFoundingMember).HasDefaultValue(false);
         builder.HasIndex(u => u.FoundingNumber).IsUnique().HasFilter("[FoundingNumber] IS NOT NULL");
         builder.Property(u => u.ReferralCode).HasMaxLength(20);
@@ -75,6 +83,8 @@ public class OtpCodeConfiguration : IEntityTypeConfiguration<OtpCode>
         builder.Property(o => o.CodeHash).HasMaxLength(100).IsRequired();
         builder.HasIndex(o => new { o.UserId, o.Purpose, o.CreatedAt });
         builder.Property(o => o.Destination).HasMaxLength(13);
+        builder.Property(o => o.DestinationEncrypted).HasMaxLength(1000);
+        builder.Property(o => o.DestinationEncrypted).HasMaxLength(1000);
         builder.Property(o => o.ProviderMessageId).HasMaxLength(100);
         builder.HasIndex(o => o.ProviderMessageId).HasFilter("[ProviderMessageId] IS NOT NULL");
         builder.Property(o => o.DeliveryStatus).HasMaxLength(60);
@@ -95,6 +105,7 @@ public class RefreshTokenConfiguration : IEntityTypeConfiguration<RefreshToken>
         builder.Property(t => t.RevokedReason).HasMaxLength(40);
         builder.Property(t => t.CreatedByIp).HasMaxLength(64);
         builder.Property(t => t.RowVersion).IsRowVersion();
+        builder.Property(t => t.MfaVerifiedAt);
         builder.HasOne<User>().WithMany().HasForeignKey(t => t.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
@@ -108,6 +119,7 @@ public class ExternalLoginConfiguration : IEntityTypeConfiguration<ExternalLogin
         builder.Property(e => e.Provider).HasConversion<string>().HasMaxLength(20);
         builder.Property(e => e.ProviderUserId).HasMaxLength(200).IsRequired();
         builder.Property(e => e.Email).HasMaxLength(255);
+        builder.Property(e => e.ProviderUserIdEncrypted).HasMaxLength(1000);
         builder.HasIndex(e => new { e.Provider, e.ProviderUserId }).IsUnique();
         builder.HasOne<User>().WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
     }
@@ -126,5 +138,30 @@ public class OAuthFlowConfiguration : IEntityTypeConfiguration<OAuthFlow>
         builder.Property(f => f.ReturnTo).HasMaxLength(200).IsRequired();
         builder.Property(f => f.ExchangeCodeHash).HasMaxLength(100);
         builder.HasIndex(f => f.ExchangeCodeHash).IsUnique().HasFilter("[ExchangeCodeHash] IS NOT NULL");
+    }
+}
+
+public class UserMfaConfiguration : IEntityTypeConfiguration<UserMfa>
+{
+    public void Configure(EntityTypeBuilder<UserMfa> builder)
+    {
+        builder.ToTable("UserMfa");
+        builder.HasKey(m => m.UserId);
+        builder.Property(m => m.SecretEncrypted).HasMaxLength(1000);
+        builder.Property(m => m.PendingSecretEncrypted).HasMaxLength(1000);
+        builder.Ignore(m => m.IsEnabled);
+        builder.HasOne<User>().WithOne().HasForeignKey<UserMfa>(m => m.UserId).OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public class MfaRecoveryCodeConfiguration : IEntityTypeConfiguration<MfaRecoveryCode>
+{
+    public void Configure(EntityTypeBuilder<MfaRecoveryCode> builder)
+    {
+        builder.ToTable("MfaRecoveryCodes");
+        builder.HasKey(c => c.Id);
+        builder.Property(c => c.CodeHash).HasMaxLength(100).IsRequired();
+        builder.HasIndex(c => c.UserId);
+        builder.HasOne<User>().WithMany().HasForeignKey(c => c.UserId).OnDelete(DeleteBehavior.Cascade);
     }
 }
