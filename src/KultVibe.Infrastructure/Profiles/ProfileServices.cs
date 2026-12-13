@@ -134,13 +134,17 @@ public sealed class TeamService : ITeamService
         _db.Teams.Add(team);
         try { await _db.SaveChangesAsync(ct); }
         catch (DbUpdateException) { throw new ConflictException("That team name is taken"); }
-        return await GetAsync(team.Id, ct);
+        return await GetAsync(team.Id, userId, ct);
     }
 
-    public async Task<TeamDto> GetAsync(Guid teamId, CancellationToken ct = default)
+    public async Task<TeamDto> GetAsync(Guid teamId, Guid? callerId, CancellationToken ct = default)
     {
         var team = await _db.Teams.AsNoTracking().Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == teamId, ct) ?? throw new NotFoundException("Team not found");
-        var invites = await _db.TeamInvites.AsNoTracking().Where(i => i.TeamId == teamId && i.Status == InviteStatus.Pending).ToListAsync(ct);
+        // The roster is public; who has been invited is only for the team's own members.
+        var member = callerId is Guid me && team.Members.Any(m => m.UserId == me);
+        var invites = member
+            ? await _db.TeamInvites.AsNoTracking().Where(i => i.TeamId == teamId && i.Status == InviteStatus.Pending).ToListAsync(ct)
+            : new List<TeamInvite>();
         var refs = await PlayerRefs.LoadAsync(_db, team.Members.Select(m => m.UserId).Concat(invites.SelectMany(i => new[] { i.InvitedUserId, i.InvitedByUserId })).Append(team.OwnerUserId), ct);
         return new TeamDto
         {
@@ -159,6 +163,8 @@ public sealed class TeamService : ITeamService
     public async Task<TeamInviteDto> InviteAsync(Guid userId, Guid teamId, InviteToTeamRequest request, CancellationToken ct = default)
     {
         var team = await _db.Teams.AsNoTracking().Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == teamId, ct) ?? throw new NotFoundException("Team not found");
+        // Outsiders get the same 404 as a missing team; members who are not captain get 403.
+        if (!team.Members.Any(m => m.UserId == userId)) throw new NotFoundException("Team not found");
         if (!team.Members.Any(m => m.UserId == userId && m.Role == TeamRole.Captain)) throw new ForbiddenException("Only the captain can invite players");
         var handle = (request.Handle ?? string.Empty).Trim().TrimStart('@').ToLowerInvariant();
         var invitee = await _db.Users.AsNoTracking().IgnoreAutoIncludes().FirstOrDefaultAsync(u => u.HandleNormalized == handle && u.DeletedAt == null, ct)
@@ -201,7 +207,7 @@ public sealed class TeamService : ITeamService
         await _db.SaveChangesAsync(ct);
         var team = await _db.Teams.AsNoTracking().FirstAsync(t => t.Id == invite.TeamId, ct);
         await _notifications.NotifyAsync(invite.InvitedByUserId, "TeamInviteAnswered", accept ? $"New teammate on {team.Name}" : $"Invite declined for {team.Name}", null, "/dashboard/teams", ct: ct);
-        return await GetAsync(invite.TeamId, ct);
+        return await GetAsync(invite.TeamId, userId, ct);
     }
 
     public async Task LeaveAsync(Guid userId, Guid teamId, CancellationToken ct = default)

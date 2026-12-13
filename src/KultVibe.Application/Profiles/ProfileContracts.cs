@@ -159,7 +159,8 @@ public sealed class TeamInviteDto
 public interface ITeamService
 {
     Task<TeamDto> CreateAsync(Guid userId, CreateTeamRequest request, CancellationToken ct = default);
-    Task<TeamDto> GetAsync(Guid teamId, CancellationToken ct = default);
+    /// <summary>Pending invites are included only when the caller is on the team.</summary>
+    Task<TeamDto> GetAsync(Guid teamId, Guid? callerId, CancellationToken ct = default);
     Task<TeamSummaryDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     Task<TeamInviteDto> InviteAsync(Guid userId, Guid teamId, InviteToTeamRequest request, CancellationToken ct = default);
     Task<TeamInviteDto[]> MyInvitesAsync(Guid userId, CancellationToken ct = default);

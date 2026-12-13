@@ -220,7 +220,7 @@ public class TeamsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<TeamDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
-        => Ok(ApiResponse<TeamDto>.SuccessResponse(await _teams.GetAsync(id, ct)));
+        => Ok(ApiResponse<TeamDto>.SuccessResponse(await _teams.GetAsync(id, User.OptionalUserId(), ct)));
 
     /// <summary>Captain only: invite a player by handle.</summary>
     [HttpPost("{id:guid}/invites")]

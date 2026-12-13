@@ -31,6 +31,14 @@ public static class Phase2Helpers
         return new TestPlayer(session.User.Id, email, handle, session.AccessToken);
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<KultVibeApiFactory, Task<TestPlayer>> SharedAdmins = new();
+
+    /// <summary>One admin per factory, created on first use: for test classes whose tests each need an admin.</summary>
+    public static Task<TestPlayer> SharedAdminAsync(this KultVibeApiFactory factory)
+    {
+        lock (SharedAdmins) return SharedAdmins.GetValue(factory, f => f.CreateAdminAsync());
+    }
+
     /// <summary>The first admin for this factory: Basic bootstrap, then a fresh token carrying the role.</summary>
     public static Task<TestPlayer> CreateAdminAsync(this KultVibeApiFactory factory) => factory.CreateAdminWithEmailAsync(null);
 
