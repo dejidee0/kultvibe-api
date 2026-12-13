@@ -63,23 +63,27 @@ public class ExceptionHandlingMiddleware
             TooManyRequestsException ex =>
                 (HttpStatusCode.TooManyRequests, ApiResponse.FailureResponse(ex.Message)),
 
+            // Malformed or oversized requests detected by the server (for example a body over the 1 MB cap).
+            Microsoft.AspNetCore.Http.BadHttpRequestException ex =>
+                ((HttpStatusCode)ex.StatusCode, ApiResponse.FailureResponse(Problems.DefaultMessage(ex.StatusCode))),
+
             _ => (HttpStatusCode.InternalServerError, ApiResponse.FailureResponse("An unexpected error occurred"))
         };
 
         if (statusCode == HttpStatusCode.InternalServerError)
         {
-            _logger.LogError(exception, "Unhandled exception processing {Method} {Path}", context.Request.Method, context.Request.Path);
+            // The stack trace goes to the log only; the client gets the correlation id to quote.
+            _logger.LogError(exception, "Unhandled exception processing {Method} {Path} ({CorrelationId})", context.Request.Method, context.Request.Path, context.TraceIdentifier);
         }
         else
         {
             _logger.LogWarning("{ExceptionType}: {Message}", exception.GetType().Name, exception.Message);
         }
 
+        // Headers already set (CORS, security) are kept; a response that has started cannot be replaced.
+        if (context.Response.HasStarted) return;
         if (exception is TooManyRequestsException limited)
             context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling((limited.RetryAfter ?? TimeSpan.FromSeconds(60)).TotalSeconds)).ToString();
-
-        context.Response.ContentType = "application/json";
-        context.Response.StatusCode = (int)statusCode;
-        await context.Response.WriteAsync(JsonSerializer.Serialize(response, JsonOptions));
+        await Problems.WriteAsync(context, (int)statusCode, response.Message, response.Errors);
     }
 }

@@ -86,13 +86,11 @@ public static class IdentityModule
                     OnChallenge = async context =>
                     {
                         context.HandleResponse();
-                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                        await context.Response.WriteAsJsonAsync(ApiResponse.FailureResponse("Sign in to continue"));
+                        await KultVibe.API.Middleware.Problems.WriteAsync(context.HttpContext, StatusCodes.Status401Unauthorized, "Sign in to continue");
                     },
                     OnForbidden = async context =>
                     {
-                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                        await context.Response.WriteAsJsonAsync(ApiResponse.FailureResponse("You do not have access to this"));
+                        await KultVibe.API.Middleware.Problems.WriteAsync(context.HttpContext, StatusCodes.Status403Forbidden, "You do not have access to this");
                     },
                 };
             });

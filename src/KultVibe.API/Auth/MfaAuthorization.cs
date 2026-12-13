@@ -51,8 +51,7 @@ public sealed class MfaAwareAuthorizationResultHandler : IAuthorizationMiddlewar
     {
         if (authorizeResult.Forbidden && authorizeResult.AuthorizationFailure?.FailureReasons.Any(r => r.Message == MfaClaims.FailureReason) == true)
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
-            await context.Response.WriteAsJsonAsync(ApiResponse.FailureResponse(MfaClaims.RequiredMessage, new List<string> { MfaClaims.FailureReason }));
+            await KultVibe.API.Middleware.Problems.WriteAsync(context, StatusCodes.Status403Forbidden, MfaClaims.RequiredMessage, new List<string> { MfaClaims.FailureReason });
             return;
         }
         await _default.HandleAsync(next, context, policy, authorizeResult);

@@ -72,7 +72,6 @@ builder.Services.AddRateLimiter(options =>
 
     options.OnRejected = async (context, cancellationToken) =>
     {
-        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         // Tell the client when to try again (B4). Fixed windows report the time left in the window.
         var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : TimeSpan.FromSeconds(60);
         context.HttpContext.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -81,9 +80,7 @@ builder.Services.AddRateLimiter(options =>
         var message = policy == RateLimitPolicies.WaitlistSignup
             ? "Too many signup attempts. Please try again later."
             : "Too many requests. Please try again later.";
-        await context.HttpContext.Response.WriteAsJsonAsync(
-            ApiResponse.FailureResponse(message),
-            cancellationToken);
+        await Problems.WriteAsync(context.HttpContext, StatusCodes.Status429TooManyRequests, message);
     };
 
     // Strict per-IP limit on the email lookup so it cannot be used to enumerate signups.
@@ -112,7 +109,9 @@ builder.Services.AddRateLimiter(options =>
 });
 
 // ---- Controllers, Swagger ----
-builder.Services.AddControllers();
+// C5: every failed ApiResponse becomes an ApiProblem; binding errors never show parser internals.
+builder.Services.AddControllers(o => o.Filters.Add<ProblemResultFilter>())
+    .ConfigureApiBehaviorOptions(o => o.InvalidModelStateResponseFactory = Problems.InvalidModelState);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
@@ -169,6 +168,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 // ---- Middleware pipeline ----
+app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
@@ -210,6 +210,14 @@ app.UseWhen(context => context.Request.Path.StartsWithSegments("/.well-known"), 
 
 // Origin lock (Features:CloudflareOnly, off by default) and the real client IP behind Cloudflare.
 app.UseCloudflareOriginLock();
+
+// Empty error responses (unknown route, wrong method, body too large) get the same problem body.
+app.UseStatusCodePages(async statusContext =>
+{
+    var http = statusContext.HttpContext;
+    if (http.Response.StatusCode >= 400 && http.Response.ContentType is null && !http.Response.HasStarted)
+        await Problems.WriteAsync(http, http.Response.StatusCode, Problems.DefaultMessage(http.Response.StatusCode));
+});
 
 if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
 {

@@ -5,7 +5,7 @@ namespace KultVibe.Shared.Wrappers;
 /// Master Plan v2.0, Section 2.1 - no exceptions, frontend always checks `success` first.
 /// </summary>
 /// <typeparam name="T">Type of the payload returned in <see cref="Data"/>.</typeparam>
-public sealed class ApiResponse<T>
+public sealed class ApiResponse<T> : IApiResponse
 {
     public bool Success { get; init; }
     public T? Data { get; init; }
