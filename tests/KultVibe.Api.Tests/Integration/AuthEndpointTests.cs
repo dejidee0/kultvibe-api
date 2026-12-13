@@ -158,10 +158,10 @@ public class AuthEndpointTests : IClassFixture<KultVibeApiFactory>
     }
 
     [Fact]
-    public async Task Login_is_throttled_per_email_after_10_failures()
+    public async Task Login_is_locked_per_email_after_5_failures()
     {
         var email = AuthHelpers.NewEmail();
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 5; i++)
             Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.CreateHttpsClient().PostAsJsonAsync("/api/auth/login", new { email, password = "wrong password" })).StatusCode);
         var limited = await _factory.CreateHttpsClient().PostAsJsonAsync("/api/auth/login", new { email, password = "wrong password" });
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);

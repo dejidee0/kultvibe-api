@@ -72,6 +72,8 @@ public sealed class AuthService : IAuthService
     /// <summary>Null (unit tests) behaves as Open.</summary>
     private readonly IAccountsAccess? _access;
     private readonly ISessionCutoff? _cutoff;
+    private readonly ILoginLockout? _lockout;
+    private readonly KultVibe.Application.Common.INotificationEmailSender? _ownerAlerts;
 
     public AuthService(
         IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
@@ -79,9 +81,10 @@ public sealed class AuthService : IAuthService
         IValidator<RegisterRequest> registerValidator, IValidator<VerifyOtpRequest> verifyValidator,
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
-        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null, ISessionCutoff? cutoff = null)
+        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null, ISessionCutoff? cutoff = null,
+        ILoginLockout? lockout = null, KultVibe.Application.Common.INotificationEmailSender? ownerAlerts = null)
     {
-        _cutoff = cutoff;
+        _cutoff = cutoff; _lockout = lockout; _ownerAlerts = ownerAlerts;
         _lifecycle = lifecycle;
         _access = access;
         _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
@@ -170,9 +173,9 @@ public sealed class AuthService : IAuthService
     {
         await ValidateAsync(_loginValidator, request, ct);
         var email = NormalizeEmail(request.Email);
-        var key = $"login:{email}";
-        if (!_throttle.TryRecord(key, 10, TimeSpan.FromMinutes(15)))
-            throw new TooManyRequestsException(TooManyAttemptsMessage);
+        // Lockout with exponential backoff per account and per IP; the same 429 for every email.
+        if (_lockout?.RetryAfter(email, ip) is TimeSpan wait)
+            throw new TooManyRequestsException(TooManyAttemptsMessage, wait);
         await _access.EnsureAllowedAsync(email, ct);
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
@@ -180,13 +183,19 @@ public sealed class AuthService : IAuthService
         {
             // Spend the same time as a real check so response timing does not reveal accounts.
             _passwords.VerifyAgainstDummy(request.Password);
+            _lockout?.RecordFailure(email, ip);
             throw new UnauthorizedException(InvalidLoginMessage);
         }
 
         var (valid, needsRehash) = _passwords.Verify(user, user.PasswordHash, request.Password);
-        if (!valid) throw new UnauthorizedException(InvalidLoginMessage);
+        if (!valid)
+        {
+            var failures = _lockout?.RecordFailure(email, ip) ?? 0;
+            await WarnOwnerAsync(user, failures, ct);
+            throw new UnauthorizedException(InvalidLoginMessage);
+        }
 
-        _throttle.Reset(key);
+        _lockout?.RecordSuccess(email);
         if (needsRehash) user.PasswordHash = _passwords.Hash(user, request.Password);
 
         if (!user.IsEmailVerified)
@@ -481,6 +490,20 @@ public sealed class AuthService : IAuthService
     }
 
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
+
+    /// <summary>After 10 wrong passwords in a row (and every 10 after), tell the owner, at most once an hour.</summary>
+    private async Task WarnOwnerAsync(User user, int failures, CancellationToken ct)
+    {
+        if (_ownerAlerts is null || failures < 10 || failures % 10 != 0) return;
+        if (!_throttle.TryRecord($"login-warning:{user.Id:N}", 1, TimeSpan.FromHours(1))) return;
+        try
+        {
+            await _ownerAlerts.SendAsync(user.Email, user.Handle, "Someone is trying to sign in to your KultVibe account", "Failed sign-in attempts",
+                $"There were {failures} wrong-password attempts on your account. Sign-in is paused for a while after repeated failures. " +
+                "If this wasn't you, nothing has been accessed, but choose a new password using Forgot password, and never share it.", "/forgot-password", ct);
+        }
+        catch (Exception ex) { _logger.LogError(ex, "Could not send the failed sign-in warning to user {UserId}", user.Id); }
+    }
 
     public static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
 

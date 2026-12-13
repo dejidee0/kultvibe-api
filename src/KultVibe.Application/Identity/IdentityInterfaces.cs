@@ -82,6 +82,20 @@ public interface ISessionCutoff
     void Invalidate(Guid userId);
 }
 
+/// <summary>
+/// Sign-in lockout (Prompt 5): after 5 failures an account (and separately an IP) must wait, doubling from
+/// 30 seconds up to 15 minutes. Failures are forgotten 15 minutes after the last one. Keyed by the typed
+/// email, so unknown emails behave exactly like real ones.
+/// </summary>
+public interface ILoginLockout
+{
+    /// <summary>How long the caller must still wait, or null.</summary>
+    TimeSpan? RetryAfter(string email, string? ip);
+    /// <summary>Counts a failure; returns the account's consecutive failure count.</summary>
+    int RecordFailure(string email, string? ip);
+    void RecordSuccess(string email);
+}
+
 /// <summary>Encrypts sensitive fields at rest (ASP.NET Core Data Protection). Each purpose has its own key.</summary>
 public interface IFieldProtector
 {

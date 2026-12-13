@@ -75,6 +75,9 @@ public class ExceptionHandlingMiddleware
             _logger.LogWarning("{ExceptionType}: {Message}", exception.GetType().Name, exception.Message);
         }
 
+        if (exception is TooManyRequestsException limited)
+            context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling((limited.RetryAfter ?? TimeSpan.FromSeconds(60)).TotalSeconds)).ToString();
+
         context.Response.ContentType = "application/json";
         context.Response.StatusCode = (int)statusCode;
         await context.Response.WriteAsync(JsonSerializer.Serialize(response, JsonOptions));

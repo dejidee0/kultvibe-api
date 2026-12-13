@@ -64,5 +64,8 @@ public sealed class ForbiddenException : DomainException
 /// <summary>Maps to 429. Per-email or per-account throttling inside a service.</summary>
 public sealed class TooManyRequestsException : DomainException
 {
-    public TooManyRequestsException(string message) : base(message) { }
+    public TooManyRequestsException(string message, TimeSpan? retryAfter = null) : base(message) => RetryAfter = retryAfter;
+
+    /// <summary>Sent as the Retry-After header (seconds). Defaults to 60 when not given.</summary>
+    public TimeSpan? RetryAfter { get; }
 }
