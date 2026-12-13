@@ -67,6 +67,22 @@ public sealed class IdentityRepository : IIdentityRepository
     public Task<OAuthFlow?> FindOAuthFlowByExchangeCodeAsync(string exchangeCodeHash, CancellationToken ct = default)
         => _db.OAuthFlows.FirstOrDefaultAsync(f => f.ExchangeCodeHash == exchangeCodeHash, ct);
 
+    public Task<UserMfa?> FindMfaAsync(Guid userId, CancellationToken ct = default)
+        => _db.UserMfa.FirstOrDefaultAsync(m => m.UserId == userId, ct);
+
+    public void AddMfa(UserMfa mfa) => _db.UserMfa.Add(mfa);
+
+    public Task<int> CountUnusedRecoveryCodesAsync(Guid userId, CancellationToken ct = default)
+        => _db.MfaRecoveryCodes.CountAsync(c => c.UserId == userId && c.UsedAt == null, ct);
+
+    public Task<MfaRecoveryCode?> FindUnusedRecoveryCodeAsync(Guid userId, string codeHash, CancellationToken ct = default)
+        => _db.MfaRecoveryCodes.FirstOrDefaultAsync(c => c.UserId == userId && c.CodeHash == codeHash && c.UsedAt == null, ct);
+
+    public Task DeleteRecoveryCodesAsync(Guid userId, CancellationToken ct = default)
+        => _db.MfaRecoveryCodes.Where(c => c.UserId == userId).ExecuteDeleteAsync(ct);
+
+    public void AddRecoveryCode(MfaRecoveryCode code) => _db.MfaRecoveryCodes.Add(code);
+
     public async Task SaveChangesAsync(CancellationToken ct = default)
     {
         try

@@ -25,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Data Protection (field encryption) comes from the ASP.NET Core shared framework: no extra package. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\KultVibe.Application\KultVibe.Application.csproj" />
     <ProjectReference Include="..\KultVibe.Domain\KultVibe.Domain.csproj" />
     <ProjectReference Include="..\KultVibe.Shared\KultVibe.Shared.csproj" />

@@ -108,6 +108,8 @@ public sealed class UserDto
     public string? ReferralCode { get; init; }
     public bool MarketingConsent { get; init; }
     public string? TermsVersion { get; init; }
+    /// <summary>Admins and referees: their admin/referee screens need TOTP MFA (set up on first use).</summary>
+    public bool MfaRequired { get; init; }
 }
 
 /// <summary>Body of a successful sign-in. The refresh token is never in a body: it is an HttpOnly cookie.</summary>

@@ -48,7 +48,7 @@ public static class IdentityModule
 
         // Validation parameters come from the same key material that signs the tokens.
         services.AddOptions<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme)
-            .Configure<JwtKeyMaterial, IOptions<JwtOptions>>((options, keys, jwt) =>
+            .Configure<JwtKeyMaterial, IOptions<JwtOptions>, TimeProvider>((options, keys, jwt, time) =>
             {
                 options.MapInboundClaims = false;
                 options.TokenValidationParameters = new TokenValidationParameters
@@ -61,6 +61,13 @@ public static class IdentityModule
                     IssuerSigningKey = keys.SigningKey,
                     ValidateLifetime = true,
                     ClockSkew = TimeSpan.FromSeconds(30),
+                    // Same clock as the rest of the app (TimeProvider), so token lifetimes, MFA freshness and
+                    // session cut-offs all agree.
+                    LifetimeValidator = (notBefore, expires, _, p) =>
+                    {
+                        var now = time.GetUtcNow().UtcDateTime;
+                        return (notBefore is null || notBefore.Value <= now + p.ClockSkew) && (expires is null || expires.Value > now - p.ClockSkew);
+                    },
                     NameClaimType = "sub",
                     RoleClaimType = System.Security.Claims.ClaimTypes.Role,
                 };
@@ -82,6 +89,9 @@ public static class IdentityModule
 
         services.AddMemoryCache();
         services.AddScoped<IAuthorizationHandler, AdminAuthorizationHandler>();
+        services.AddSingleton<IAuthorizationHandler, MfaRequirementHandler>();
+        services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationMiddlewareResultHandler, MfaAwareAuthorizationResultHandler>();
+        services.AddSingleton<IQrCodeRenderer, SvgQrCodeRenderer>();
         services.AddAuthorization(options =>
         {
             options.AddPolicy(AuthPolicies.SignedIn, policy => policy
@@ -90,7 +100,8 @@ public static class IdentityModule
             options.AddPolicy(AuthPolicies.Referee, policy => policy
                 .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
                 .RequireAuthenticatedUser()
-                .RequireRole("Referee", "Admin"));
+                .RequireRole("Referee", "Admin")
+                .AddRequirements(new MfaRequirement()));
             // Admin = a signed-in user with the Admin role. Until the first such user exists,
             // the Phase 1 Basic credentials still work so the owner can bootstrap one.
             options.AddPolicy(AdminPolicy, policy => policy
@@ -134,17 +145,24 @@ public sealed class AdminAuthorizationHandler : AuthorizationHandler<AdminRequir
     private const string CacheKey = "identity:any-admin";
     private readonly IIdentityRepository _repo;
     private readonly IMemoryCache _cache;
+    private readonly TimeProvider _time;
 
-    public AdminAuthorizationHandler(IIdentityRepository repo, IMemoryCache cache)
+    public AdminAuthorizationHandler(IIdentityRepository repo, IMemoryCache cache, TimeProvider time)
     {
-        _repo = repo; _cache = cache;
+        _repo = repo; _cache = cache; _time = time;
     }
 
     protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, AdminRequirement requirement)
     {
         var viaBearer = context.User.Identities.Any(i => i.IsAuthenticated && i.AuthenticationType != AdminBasicAuthHandler.SchemeName
                                                           && i.HasClaim(System.Security.Claims.ClaimTypes.Role, "Admin"));
-        if (viaBearer) { context.Succeed(requirement); return; }
+        if (viaBearer)
+        {
+            // Prompt 5: an admin session must have passed TOTP MFA within the last 12 hours.
+            if (context.User.HasFreshMfa(_time.GetUtcNow().UtcDateTime)) context.Succeed(requirement);
+            else context.Fail(new AuthorizationFailureReason(this, MfaClaims.FailureReason));
+            return;
+        }
 
         var viaBasic = context.User.Identities.Any(i => i.IsAuthenticated && i.AuthenticationType == AdminBasicAuthHandler.SchemeName);
         if (viaBasic && !await AnyAdminAsync()) context.Succeed(requirement);

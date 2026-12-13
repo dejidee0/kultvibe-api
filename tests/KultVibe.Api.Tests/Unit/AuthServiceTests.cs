@@ -264,6 +264,16 @@ internal sealed class InMemoryIdentityRepository : IIdentityRepository
     public Task<OAuthFlow?> FindOAuthFlowByStateAsync(string h, CancellationToken ct = default) => Task.FromResult(Flows.FirstOrDefault(f => f.StateHash == h));
     public Task<OAuthFlow?> FindOAuthFlowByExchangeCodeAsync(string h, CancellationToken ct = default) => Task.FromResult(Flows.FirstOrDefault(f => f.ExchangeCodeHash == h));
 
+    public List<UserMfa> Mfa { get; } = new();
+    public List<MfaRecoveryCode> RecoveryCodes { get; } = new();
+    public Task<UserMfa?> FindMfaAsync(Guid userId, CancellationToken ct = default) => Task.FromResult(Mfa.FirstOrDefault(m => m.UserId == userId));
+    public void AddMfa(UserMfa mfa) => Mfa.Add(mfa);
+    public Task<int> CountUnusedRecoveryCodesAsync(Guid userId, CancellationToken ct = default) => Task.FromResult(RecoveryCodes.Count(c => c.UserId == userId && c.UsedAt == null));
+    public Task<MfaRecoveryCode?> FindUnusedRecoveryCodeAsync(Guid userId, string hash, CancellationToken ct = default)
+        => Task.FromResult(RecoveryCodes.FirstOrDefault(c => c.UserId == userId && c.CodeHash == hash && c.UsedAt == null));
+    public Task DeleteRecoveryCodesAsync(Guid userId, CancellationToken ct = default) { RecoveryCodes.RemoveAll(c => c.UserId == userId); return Task.CompletedTask; }
+    public void AddRecoveryCode(MfaRecoveryCode code) => RecoveryCodes.Add(code);
+
     public Task SaveChangesAsync(CancellationToken ct = default)
     {
         if (SimulateConcurrentRotation && Tokens.Any(t => t.RevokedReason == "rotated"))

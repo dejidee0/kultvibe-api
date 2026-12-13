@@ -23,6 +23,8 @@ public interface IAuthService
     Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default);
     Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default);
     Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default);
+    /// <summary>After a passed MFA check: rotates this session's refresh token with the MFA time stamped on it.</summary>
+    Task<AuthSession> ElevateSessionAsync(Guid userId, string? refreshToken, string? ip, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -218,7 +220,7 @@ public sealed class AuthService : IAuthService
             throw new UnauthorizedException(SessionExpiredMessage);
         }
 
-        var session = await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current);
+        var session = await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current, mfaVerifiedAt: current.MfaVerifiedAt);
         return session;
     }
 
@@ -334,9 +336,19 @@ public sealed class AuthService : IAuthService
     }
 
     public Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default)
-        => CreateSessionAsync(user, familyId, ip, ct, rotateFrom: null);
+        => CreateSessionAsync(user, familyId, ip, ct, rotateFrom: null, mfaVerifiedAt: null);
 
-    private async Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct, RefreshToken? rotateFrom)
+    public async Task<AuthSession> ElevateSessionAsync(Guid userId, string? refreshToken, string? ip, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) throw new UnauthorizedException(SessionExpiredMessage);
+        var current = await _repo.FindRefreshTokenAsync(_secrets.HashToken(refreshToken), ct);
+        if (current is null || current.UserId != userId || !current.IsActive(Now)) throw new UnauthorizedException(SessionExpiredMessage);
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        return await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current, mfaVerifiedAt: Now);
+    }
+
+    private async Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct, RefreshToken? rotateFrom, DateTime? mfaVerifiedAt)
     {
         var now = Now;
         var plain = _secrets.NewToken();
@@ -347,6 +359,7 @@ public sealed class AuthService : IAuthService
             FamilyId = familyId ?? Guid.NewGuid(),
             ExpiresAt = now + RefreshToken.Lifetime,
             CreatedByIp = ip,
+            MfaVerifiedAt = mfaVerifiedAt,
         };
         _repo.AddRefreshToken(token);
         user.LastLoginAt = now;
@@ -371,7 +384,7 @@ public sealed class AuthService : IAuthService
             throw new UnauthorizedException(SessionExpiredMessage);
         }
 
-        var (access, expires) = _tokens.Issue(user);
+        var (access, expires) = _tokens.Issue(user, mfaVerifiedAt);
         return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = ToDto(user) }, plain, token.ExpiresAt);
     }
 
@@ -461,6 +474,7 @@ public sealed class AuthService : IAuthService
         ReferralCode = user.ReferralCode,
         MarketingConsent = user.MarketingConsent,
         TermsVersion = user.TermsVersion,
+        MfaRequired = user.IsPrivileged,
     };
 
     private static async Task ValidateAsync<T>(IValidator<T> validator, T request, CancellationToken ct)

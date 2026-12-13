@@ -30,6 +30,13 @@ public interface IIdentityRepository
     Task<OAuthFlow?> FindOAuthFlowByStateAsync(string stateHash, CancellationToken ct = default);
     Task<OAuthFlow?> FindOAuthFlowByExchangeCodeAsync(string exchangeCodeHash, CancellationToken ct = default);
 
+    Task<UserMfa?> FindMfaAsync(Guid userId, CancellationToken ct = default);
+    void AddMfa(UserMfa mfa);
+    Task<int> CountUnusedRecoveryCodesAsync(Guid userId, CancellationToken ct = default);
+    Task<MfaRecoveryCode?> FindUnusedRecoveryCodeAsync(Guid userId, string codeHash, CancellationToken ct = default);
+    Task DeleteRecoveryCodesAsync(Guid userId, CancellationToken ct = default);
+    void AddRecoveryCode(MfaRecoveryCode code);
+
     /// <summary>Saves; a unique-index race on email or handle surfaces as ConflictException.</summary>
     Task SaveChangesAsync(CancellationToken ct = default);
 }
@@ -45,7 +52,8 @@ public interface IPasswordService
 
 public interface IAccessTokenIssuer
 {
-    (string Token, DateTime ExpiresAt) Issue(User user);
+    /// <param name="mfaVerifiedAt">When the session last passed MFA; becomes the "mfa_at" claim.</param>
+    (string Token, DateTime ExpiresAt) Issue(User user, DateTime? mfaVerifiedAt = null);
 }
 
 /// <summary>Random secrets and the hashes stored in place of them.</summary>
@@ -59,7 +67,17 @@ public interface ISecretGenerator
     string HashOtp(string code, Guid userId, OtpPurpose purpose);
     /// <summary>SHA-256 of a high-entropy token (refresh tokens, OAuth state, exchange codes).</summary>
     string HashToken(string token);
+    /// <summary>Keyed hash (HMAC-SHA256) of a short secret such as an MFA recovery code, bound to a scope.</summary>
+    string HashKeyed(string scope, string value);
     bool FixedTimeEquals(string a, string b);
+}
+
+/// <summary>Encrypts sensitive fields at rest (ASP.NET Core Data Protection). Each purpose has its own key.</summary>
+public interface IFieldProtector
+{
+    string Protect(string purpose, string plaintext);
+    /// <summary>Null for null input or data that cannot be decrypted (wrong key ring); never throws.</summary>
+    string? Unprotect(string purpose, string? ciphertext);
 }
 
 /// <summary>In-process sliding counters for per-email throttles that must behave the same for unknown emails.</summary>

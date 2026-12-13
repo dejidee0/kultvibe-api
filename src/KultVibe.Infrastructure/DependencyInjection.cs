@@ -48,6 +48,8 @@ public static class DependencyInjection
         services.AddSingleton<ISecretGenerator, SecretGenerator>();
         services.AddSingleton<IAttemptThrottle, InMemoryAttemptThrottle>();
         services.AddScoped<IIdentityRepository, IdentityRepository>();
+        services.AddSingleton<IFieldProtector, DataProtectionFieldProtector>();
+        services.AddScoped<IMfaService, MfaService>();
         services.AddHttpClient<IAuthEmailSender, BrevoAuthEmailSender>();
         services.AddHttpClient<GoogleOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<DiscordOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
