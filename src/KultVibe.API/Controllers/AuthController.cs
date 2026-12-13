@@ -109,6 +109,19 @@ public class AuthController : ControllerBase
         return Ok(ApiResponse.SuccessResponse("Signed out"));
     }
 
+    /// <summary>Sign out of every device: all refresh tokens and every access token issued so far stop working.</summary>
+    [HttpPost("sessions/revoke-all")]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
+    [RequiresClientHeader]
+    [EnableRateLimiting(RateLimitPolicies.AuthSession)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SignOutEverywhere(CancellationToken ct)
+    {
+        await _auth.SignOutEverywhereAsync(User.GetUserId(), ct);
+        RefreshCookie.Clear(Response, _cookie);
+        return Ok(ApiResponse.SuccessResponse("Signed out on every device"));
+    }
+
     /// <summary>Email a reset code. Same reply whether or not the email has an account.</summary>
     [HttpPost("forgot-password")]
     [AllowAnonymous]
@@ -165,6 +178,18 @@ public class UsersController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdateMe([FromBody] UpdateProfileRequest request, CancellationToken ct)
         => Ok(ApiResponse<UserDto>.SuccessResponse(await _auth.UpdateProfileAsync(User.GetUserId(), request, ct), "Profile saved"));
+
+    /// <summary>Change password (needs the current one). Signs out every session, this one included.</summary>
+    [HttpPost("me/password")]
+    [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
+    [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, [FromServices] IOptions<RefreshCookieOptions> cookie, CancellationToken ct)
+    {
+        var result = await _auth.ChangePasswordAsync(User.GetUserId(), request, ct);
+        RefreshCookie.Clear(Response, cookie.Value);
+        return Ok(ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
+    }
 }
 
 /// <summary>Google and Discord sign-in. Off until Features:OAuthGoogle / Features:OAuthDiscord and client IDs are set.</summary>

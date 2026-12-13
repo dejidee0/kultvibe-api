@@ -25,6 +25,10 @@ public interface IAuthService
     Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default);
     /// <summary>After a passed MFA check: rotates this session's refresh token with the MFA time stamped on it.</summary>
     Task<AuthSession> ElevateSessionAsync(Guid userId, string? refreshToken, string? ip, CancellationToken ct = default);
+    /// <summary>"Sign out all devices": revokes every refresh token and every access token issued so far.</summary>
+    Task SignOutEverywhereAsync(Guid userId, CancellationToken ct = default);
+    /// <summary>Checks the current password, sets the new one and signs out every session.</summary>
+    Task<GenericAuthMessage> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -39,6 +43,8 @@ public sealed class AuthService : IAuthService
     public const string SessionExpiredMessage = "Your session has ended. Please sign in again.";
     public const string ResetSentMessage = "If that email has a KultVibe account, we sent a reset code to it.";
     public const string PasswordResetMessage = "Password updated. You have been signed out on every other device.";
+    public const string PasswordChangedMessage = "Password changed. Sign in again on each of your devices.";
+    public const string WrongPasswordMessage = "Your current password is not correct";
     public const string TooManyAttemptsMessage = "Too many attempts. Please try again later.";
     public const string ResendWaitMessage = "Please wait a minute before requesting another code.";
     public const string NotVerifiedCode = "EmailNotVerified";
@@ -65,6 +71,7 @@ public sealed class AuthService : IAuthService
     private readonly IAccountLifecycle _lifecycle;
     /// <summary>Null (unit tests) behaves as Open.</summary>
     private readonly IAccountsAccess? _access;
+    private readonly ISessionCutoff? _cutoff;
 
     public AuthService(
         IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
@@ -72,8 +79,9 @@ public sealed class AuthService : IAuthService
         IValidator<RegisterRequest> registerValidator, IValidator<VerifyOtpRequest> verifyValidator,
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
-        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null)
+        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null, ISessionCutoff? cutoff = null)
     {
+        _cutoff = cutoff;
         _lifecycle = lifecycle;
         _access = access;
         _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
@@ -263,7 +271,9 @@ public sealed class AuthService : IAuthService
         user.PasswordHash = _passwords.Hash(user, request.NewPassword);
         user.EmailVerifiedAt ??= Now; // reading the code proves the inbox
         await _repo.RevokeAllForUserAsync(user.Id, "password-reset", Now, ct);
+        user.TokensValidAfter = Now;
         await _repo.SaveChangesAsync(ct);
+        _cutoff?.Invalidate(user.Id);
         await _lifecycle.OnVerifiedAsync(user.Id, ct);
         return new GenericAuthMessage { Message = PasswordResetMessage };
     }
@@ -338,6 +348,39 @@ public sealed class AuthService : IAuthService
     public Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default)
         => CreateSessionAsync(user, familyId, ip, ct, rotateFrom: null, mfaVerifiedAt: null);
 
+    public async Task SignOutEverywhereAsync(Guid userId, CancellationToken ct = default)
+    {
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        await _repo.RevokeAllForUserAsync(user.Id, "sign-out-everywhere", Now, ct);
+        user.TokensValidAfter = Now;
+        await _repo.SaveChangesAsync(ct);
+        _cutoff?.Invalidate(user.Id);
+        _logger.LogInformation("User {UserId} signed out of every device", user.Id);
+    }
+
+    public async Task<GenericAuthMessage> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default)
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrEmpty(request.CurrentPassword)) errors.Add("Current password is required");
+        if (string.IsNullOrEmpty(request.NewPassword) || request.NewPassword.Length < 8) errors.Add("Password must be at least 8 characters");
+        else if (request.NewPassword.Length > 128) errors.Add("Password must be 128 characters or fewer");
+        if (errors.Count > 0) throw new ValidationException(errors);
+        if (!_throttle.TryRecord($"change-password:{userId:N}", 5, TimeSpan.FromMinutes(15))) throw new TooManyRequestsException(TooManyAttemptsMessage);
+
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        if (user.PasswordHash is null) throw new ValidationException("This account signs in with Google or Discord. Use Forgot password to add one.");
+        if (!_passwords.Verify(user, user.PasswordHash, request.CurrentPassword).Valid) throw new ValidationException(WrongPasswordMessage);
+
+        user.PasswordHash = _passwords.Hash(user, request.NewPassword);
+        await _repo.RevokeAllForUserAsync(user.Id, "password-change", Now, ct);
+        user.TokensValidAfter = Now;
+        await _repo.SaveChangesAsync(ct);
+        _cutoff?.Invalidate(user.Id);
+        return new GenericAuthMessage { Message = PasswordChangedMessage };
+    }
+
     public async Task<AuthSession> ElevateSessionAsync(Guid userId, string? refreshToken, string? ip, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(refreshToken)) throw new UnauthorizedException(SessionExpiredMessage);
@@ -357,7 +400,10 @@ public sealed class AuthService : IAuthService
             UserId = user.Id,
             TokenHash = _secrets.HashToken(plain),
             FamilyId = familyId ?? Guid.NewGuid(),
-            ExpiresAt = now + RefreshToken.Lifetime,
+            // Admins and referees: 24 hours that rotation never extends. Everyone else: 7 days, sliding.
+            ExpiresAt = user.IsPrivileged
+                ? (rotateFrom is null ? now + RefreshToken.PrivilegedLifetime : Min(rotateFrom.ExpiresAt, now + RefreshToken.PrivilegedLifetime))
+                : now + RefreshToken.Lifetime,
             CreatedByIp = ip,
             MfaVerifiedAt = mfaVerifiedAt,
         };
@@ -433,6 +479,8 @@ public sealed class AuthService : IAuthService
         }
         otp.ConsumedAt = Now;
     }
+
+    private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
 
     public static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
 

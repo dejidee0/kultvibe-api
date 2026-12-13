@@ -50,6 +50,7 @@ public static class DependencyInjection
         services.AddScoped<IIdentityRepository, IdentityRepository>();
         services.AddSingleton<IFieldProtector, DataProtectionFieldProtector>();
         services.AddScoped<IMfaService, MfaService>();
+        services.AddScoped<ISessionCutoff, SessionCutoff>();
         services.AddHttpClient<IAuthEmailSender, BrevoAuthEmailSender>();
         services.AddHttpClient<GoogleOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<DiscordOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));

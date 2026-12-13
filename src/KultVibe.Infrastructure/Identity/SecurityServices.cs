@@ -81,7 +81,9 @@ public sealed class AccessTokenIssuer : IAccessTokenIssuer
     public (string Token, DateTime ExpiresAt) Issue(User user, DateTime? mfaVerifiedAt = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
-        var expires = now.AddMinutes(_options.AccessTokenExpiryMinutes);
+        // Admins and referees never get more than 15 minutes, whatever the configuration says.
+        var minutes = user.IsPrivileged ? Math.Min(_options.AccessTokenExpiryMinutes, 15) : _options.AccessTokenExpiryMinutes;
+        var expires = now.AddMinutes(minutes);
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -151,6 +153,33 @@ public sealed class SecretGenerator : ISecretGenerator
         => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+}
+
+/// <summary>Users.TokensValidAfter with a 60-second cache; changes in this process invalidate it at once.</summary>
+public sealed class SessionCutoff : ISessionCutoff
+{
+    private readonly KultVibe.Infrastructure.Persistence.ApplicationDbContext _db;
+    private readonly Microsoft.Extensions.Caching.Memory.IMemoryCache _cache;
+
+    public SessionCutoff(KultVibe.Infrastructure.Persistence.ApplicationDbContext db, Microsoft.Extensions.Caching.Memory.IMemoryCache cache)
+    {
+        _db = db; _cache = cache;
+    }
+
+    private static string Key(Guid userId) => $"session-cutoff:{userId:N}";
+
+    public async Task<DateTime?> GetAsync(Guid userId, CancellationToken ct = default)
+    {
+        if (Microsoft.Extensions.Caching.Memory.CacheExtensions.TryGetValue(_cache, Key(userId), out DateTime? cached)) return cached;
+        var row = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
+            _db.Users.Where(u => u.Id == userId).Select(u => new { u.TokensValidAfter, u.DeletedAt }), ct);
+        // A deleted (or unknown) account has no valid tokens at all.
+        DateTime? cutoff = row is null ? DateTime.MaxValue : row.DeletedAt ?? row.TokensValidAfter;
+        Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(_cache, Key(userId), cutoff, TimeSpan.FromSeconds(60));
+        return cutoff;
+    }
+
+    public void Invalidate(Guid userId) => _cache.Remove(Key(userId));
 }
 
 /// <summary>Field encryption at rest with ASP.NET Core Data Protection (key ring configured in Program / E1).</summary>

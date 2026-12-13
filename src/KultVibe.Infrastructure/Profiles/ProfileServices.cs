@@ -297,6 +297,7 @@ public sealed class AccountDataService : IAccountDataService
         user.Handle = null; user.HandleNormalized = null; user.PasswordHash = null; user.CompanyName = null;
         user.Bio = null; user.AvatarUrl = null; user.AvatarPublicId = null; user.City = null; user.Region = null; user.MainGame = null;
         user.Games = null; user.Interests = null; user.Phone = null; user.PhoneVerifiedAt = null;
+        user.TokensValidAfter = now;
         await _db.RefreshTokens.Where(t => t.UserId == userId && t.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now).SetProperty(t => t.RevokedReason, "account-deleted"), ct);
         await _db.ExternalLogins.Where(e => e.UserId == userId).ExecuteDeleteAsync(ct);

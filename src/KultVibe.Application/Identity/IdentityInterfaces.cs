@@ -72,6 +72,16 @@ public interface ISecretGenerator
     bool FixedTimeEquals(string a, string b);
 }
 
+/// <summary>
+/// The per-user cut-off for access tokens (Users.TokensValidAfter), cached briefly so the JWT check
+/// does not hit the database on every request. Invalidate after changing it.
+/// </summary>
+public interface ISessionCutoff
+{
+    Task<DateTime?> GetAsync(Guid userId, CancellationToken ct = default);
+    void Invalidate(Guid userId);
+}
+
 /// <summary>Encrypts sensitive fields at rest (ASP.NET Core Data Protection). Each purpose has its own key.</summary>
 public interface IFieldProtector
 {

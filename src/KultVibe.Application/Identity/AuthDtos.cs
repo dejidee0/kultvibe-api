@@ -71,6 +71,13 @@ public sealed class UpdateProfileRequest
     public bool? MarketingConsent { get; init; }
 }
 
+/// <summary>POST /api/users/me/password. Every session, this one included, is signed out afterwards.</summary>
+public sealed class ChangePasswordRequest
+{
+    public string CurrentPassword { get; init; } = string.Empty;
+    public string NewPassword { get; init; } = string.Empty;
+}
+
 public sealed class OAuthExchangeRequest
 {
     public string Code { get; init; } = string.Empty;

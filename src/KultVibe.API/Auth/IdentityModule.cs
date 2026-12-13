@@ -73,6 +73,16 @@ public static class IdentityModule
                 };
                 options.Events = new JwtBearerEvents
                 {
+                    // "Sign out all devices", password changes and account deletion move the user's cut-off:
+                    // access tokens issued before it stop working at once, not when they expire.
+                    OnTokenValidated = async context =>
+                    {
+                        if (!Guid.TryParse(context.Principal?.FindFirst("sub")?.Value, out var userId)) { context.Fail("No subject"); return; }
+                        var cutoff = await context.HttpContext.RequestServices.GetRequiredService<ISessionCutoff>().GetAsync(userId, context.HttpContext.RequestAborted);
+                        if (cutoff is null) return;
+                        var issuedAt = long.TryParse(context.Principal!.FindFirst("iat")?.Value, out var iat) ? DateTimeOffset.FromUnixTimeSeconds(iat).UtcDateTime : DateTime.MinValue;
+                        if (issuedAt < cutoff.Value.AddTicks(-(cutoff.Value.Ticks % TimeSpan.TicksPerSecond))) context.Fail("Session was signed out");
+                    },
                     OnChallenge = async context =>
                     {
                         context.HandleResponse();
