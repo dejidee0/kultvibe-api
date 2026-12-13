@@ -2,6 +2,7 @@ using KultVibe.Application.DTOs.Waitlist;
 using KultVibe.Application.Interfaces;
 using KultVibe.Shared.Constants;
 using KultVibe.Shared.Wrappers;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -9,6 +10,7 @@ namespace KultVibe.API.Controllers;
 
 [ApiController]
 [Route("api/waitlist")]
+[AllowAnonymous]
 public class WaitlistController : ControllerBase
 {
     private readonly IWaitlistService _waitlistService;

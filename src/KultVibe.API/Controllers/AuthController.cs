@@ -31,6 +31,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Create an account and email a 6-digit code. Same reply whether or not the email is already registered.</summary>
     [HttpPost("register")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthRegister)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -44,6 +45,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Verify the email with the 6-digit code; signs the user in.</summary>
     [HttpPost("verify-otp")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthOtp)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -53,6 +55,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Send a new verification code (one per minute per email).</summary>
     [HttpPost("resend-otp")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthOtp)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
@@ -64,6 +67,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Sign in. Wrong email and wrong password get the same 401.</summary>
     [HttpPost("login")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthLogin)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
@@ -74,6 +78,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Rotate the refresh cookie and return a new access token. Needs the X-KV-Client header.</summary>
     [HttpPost("refresh")]
+    [AllowAnonymous]
     [RequiresClientHeader]
     [EnableRateLimiting(RateLimitPolicies.AuthSession)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
@@ -93,6 +98,7 @@ public class AuthController : ControllerBase
 
     /// <summary>End this session family and clear the cookie. Needs the X-KV-Client header.</summary>
     [HttpPost("logout")]
+    [AllowAnonymous]
     [RequiresClientHeader]
     [EnableRateLimiting(RateLimitPolicies.AuthSession)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
@@ -105,6 +111,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Email a reset code. Same reply whether or not the email has an account.</summary>
     [HttpPost("forgot-password")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
@@ -115,6 +122,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Set a new password with the reset code. Signs out every session.</summary>
     [HttpPost("reset-password")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -127,7 +135,7 @@ public class AuthController : ControllerBase
 
     /// <summary>The signed-in user.</summary>
     [HttpGet("me")]
-    [Authorize]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
     [ProducesResponseType(typeof(ApiResponse<UserDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Me(CancellationToken ct)
@@ -144,7 +152,7 @@ public class AuthController : ControllerBase
 [ApiController]
 [Route("api/users")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class UsersController : ControllerBase
 {
     private readonly IAuthService _auth;
@@ -163,6 +171,7 @@ public class UsersController : ControllerBase
 [ApiController]
 [Route("api/auth/oauth")]
 [RequiresAccountsOpen(AccountsMode.Open)]
+[AllowAnonymous]
 public class OAuthController : ControllerBase
 {
     private readonly IOAuthService _oauth;

@@ -15,6 +15,20 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace KultVibe.API.Auth;
 
+/// <summary>
+/// Every endpoint names one of these, or is [AllowAnonymous] and listed in the reviewed allow-list
+/// (tests/KultVibe.Api.Tests/Security/AnonymousEndpoints.cs). The auth coverage test enforces it.
+/// </summary>
+public static class AuthPolicies
+{
+    /// <summary>Any signed-in account (JWT bearer).</summary>
+    public const string SignedIn = "SignedIn";
+    /// <summary>Admin role with a recent MFA check.</summary>
+    public const string Admin = IdentityModule.AdminPolicy;
+    /// <summary>Referee (or Admin) role with a recent MFA check.</summary>
+    public const string Referee = "Referee";
+}
+
 public static class IdentityModule
 {
     public const string AdminPolicy = "Admin";
@@ -70,6 +84,13 @@ public static class IdentityModule
         services.AddScoped<IAuthorizationHandler, AdminAuthorizationHandler>();
         services.AddAuthorization(options =>
         {
+            options.AddPolicy(AuthPolicies.SignedIn, policy => policy
+                .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
+                .RequireAuthenticatedUser());
+            options.AddPolicy(AuthPolicies.Referee, policy => policy
+                .AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme)
+                .RequireAuthenticatedUser()
+                .RequireRole("Referee", "Admin"));
             // Admin = a signed-in user with the Admin role. Until the first such user exists,
             // the Phase 1 Basic credentials still work so the owner can bootstrap one.
             options.AddPolicy(AdminPolicy, policy => policy

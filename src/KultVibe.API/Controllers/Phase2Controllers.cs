@@ -29,7 +29,7 @@ internal static class ControllerHelpers
 [ApiController]
 [Route("api/users/me")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class MeController : ControllerBase
 {
     private Guid Me => User.GetUserId();
@@ -147,7 +147,7 @@ public class MeController : ControllerBase
 [ApiController]
 [Route("api/notifications")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class NotificationsController : ControllerBase
 {
     private readonly INotificationService _notifications;
@@ -202,7 +202,7 @@ public class NotificationsController : ControllerBase
 [ApiController]
 [Route("api/teams")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class TeamsController : ControllerBase
 {
     private readonly ITeamService _teams;
@@ -257,6 +257,7 @@ public class TournamentsController : ControllerBase
     private readonly ITournamentService _tournaments;
     public TournamentsController(ITournamentService tournaments) => _tournaments = tournaments;
 
+    [AllowAnonymous]
     [HttpGet]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<TournamentListItemDto>>), StatusCodes.Status200OK)]
@@ -264,6 +265,7 @@ public class TournamentsController : ControllerBase
         => Ok(ApiResponse<PagedResult<TournamentListItemDto>>.SuccessResponse(await _tournaments.ListAsync(filter, ct)));
 
     /// <summary>The featured tournament (homepage banner) while it is open or in progress; data is null otherwise.</summary>
+    [AllowAnonymous]
     [HttpGet("featured")]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any)]
@@ -271,6 +273,7 @@ public class TournamentsController : ControllerBase
     public async Task<IActionResult> Featured(CancellationToken ct)
         => Ok(ApiResponse<TournamentListItemDto?>.SuccessResponse(await _tournaments.FeaturedAsync(ct)));
 
+    [AllowAnonymous]
     [HttpGet("{id:guid}")]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
@@ -281,7 +284,7 @@ public class TournamentsController : ControllerBase
     /// <summary>Free registration. Closes at the deadline or when full.</summary>
     [HttpPost("{id:guid}/registration")]
     [RequiresAccountsOpen]
-    [Authorize]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
     [EnableRateLimiting(RateLimitPolicies.UserWrite)]
     [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status409Conflict)]
@@ -291,7 +294,7 @@ public class TournamentsController : ControllerBase
 
     [HttpDelete("{id:guid}/registration")]
     [RequiresAccountsOpen]
-    [Authorize]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
     [EnableRateLimiting(RateLimitPolicies.UserWrite)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Withdraw(Guid id, CancellationToken ct)
@@ -303,6 +306,7 @@ public class TournamentsController : ControllerBase
 
 [ApiController]
 [Route("api/leaderboards")]
+[AllowAnonymous]
 [EnableRateLimiting(RateLimitPolicies.PublicRead)]
 public class LeaderboardsController : ControllerBase
 {
@@ -331,6 +335,7 @@ public class LeaderboardsController : ControllerBase
 
 [ApiController]
 [Route("api/players")]
+[AllowAnonymous]
 [EnableRateLimiting(RateLimitPolicies.PublicRead)]
 public class PlayersController : ControllerBase
 {
@@ -344,6 +349,7 @@ public class PlayersController : ControllerBase
 
 [ApiController]
 [Route("api/search")]
+[AllowAnonymous]
 public class SearchController : ControllerBase
 {
     /// <summary>Players, creators and tournaments. type = all | players | creators | tournaments.</summary>
@@ -520,6 +526,7 @@ public class AdminPhase2Controller : ControllerBase
 /// <summary>Runtime switches for the web app. Public and cacheable: changing the accounts mode needs no Vercel redeploy.</summary>
 [ApiController]
 [Route("api/public")]
+[AllowAnonymous]
 public class PublicConfigController : ControllerBase
 {
     [HttpGet("config")]

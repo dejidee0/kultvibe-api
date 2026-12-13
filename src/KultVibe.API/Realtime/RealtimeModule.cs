@@ -16,7 +16,7 @@ namespace KultVibe.API.Realtime;
 /// /hubs/kultvibe. A signed-in connection joins only its own group, user:{id}. Clients cannot call
 /// anything; the server pushes NotificationReceived and MatchConfirmed.
 /// </summary>
-[Authorize]
+[Authorize(Policy = KultVibe.API.Auth.AuthPolicies.SignedIn)]
 public sealed class KultVibeHub : Hub
 {
     public const string Path = "/hubs/kultvibe";
