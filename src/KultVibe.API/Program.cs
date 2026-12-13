@@ -23,6 +23,7 @@ builder.AddIdentityModule();
 
 // ---- Profiles, Compete, Notifications (SignalR), Admin and AI modules (Phase 2, Prompt 3) ----
 builder.AddPhase2Module();
+builder.AddGlobalRateLimits();
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
@@ -66,6 +67,9 @@ builder.Services.AddRateLimiter(options =>
     options.OnRejected = async (context, cancellationToken) =>
     {
         context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        // Tell the client when to try again (B4). Fixed windows report the time left in the window.
+        var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : TimeSpan.FromSeconds(60);
+        context.HttpContext.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var policy = context.HttpContext.GetEndpoint()?.Metadata
             .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
         var message = policy == RateLimitPolicies.WaitlistSignup
@@ -205,8 +209,9 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger
 
 app.UseHttpsRedirection();
 app.UseCors(corsPolicyName);
-app.UseRateLimiter();
+// Authentication first so rate limits can count writes per signed-in user; it only reads the token.
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 
 app.MapControllers();

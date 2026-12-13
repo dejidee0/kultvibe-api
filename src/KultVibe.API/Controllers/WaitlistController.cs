@@ -36,6 +36,7 @@ public class WaitlistController : ControllerBase
 
     /// <summary>Total signup count. Public - used for homepage social proof stats bar.</summary>
     [HttpGet("count")]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<WaitlistCountResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetCount(CancellationToken ct)
     {

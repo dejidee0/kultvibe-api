@@ -121,7 +121,8 @@ public static class RealtimeModule
             AddIpPolicy(options, RateLimitPolicies.Search, 60, TimeSpan.FromMinutes(1));
             AddIpPolicy(options, RateLimitPolicies.PhoneOtp, 10, TimeSpan.FromMinutes(15));
             AddIpPolicy(options, RateLimitPolicies.Webhook, 300, TimeSpan.FromMinutes(1));
-            AddIpPolicy(options, RateLimitPolicies.UserWrite, 120, TimeSpan.FromMinutes(15));
+            // Per signed-in user (per IP only for the rare anonymous caller).
+            options.AddPolicy(RateLimitPolicies.UserWrite, context => KultVibe.API.Auth.GlobalRateLimits.PerUserOrIp(context, 120, TimeSpan.FromMinutes(15)));
             AddIpPolicy(options, RateLimitPolicies.PublicRead, 300, TimeSpan.FromMinutes(1));
         });
         return builder;
