@@ -26,6 +26,7 @@ builder.AddIdentityModule();
 builder.AddPhase2Module();
 builder.AddGlobalRateLimits();
 builder.AddCloudflareOriginLock();
+builder.WebHost.ConfigureKestrel(o => o.AddServerHeader = false);
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
@@ -165,6 +166,7 @@ using (var scope = app.Services.CreateScope())
 }
 
 // ---- Middleware pipeline ----
+app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // ACME challenge files must be reachable without HTTPS redirects or authentication.
