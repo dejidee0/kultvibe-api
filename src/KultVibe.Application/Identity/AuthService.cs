@@ -13,11 +13,11 @@ public interface IAuthService
 {
     Task<GenericAuthMessage> RegisterAsync(RegisterRequest request, string? ip, CancellationToken ct = default);
     Task<AuthSession> VerifyEmailAsync(VerifyOtpRequest request, string? ip, CancellationToken ct = default);
-    Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, CancellationToken ct = default);
+    Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, string? ip = null, CancellationToken ct = default);
     Task<AuthSession> LoginAsync(LoginRequest request, string? ip, CancellationToken ct = default);
     Task<AuthSession> RefreshAsync(string? refreshToken, string? ip, CancellationToken ct = default);
     Task LogoutAsync(string? refreshToken, CancellationToken ct = default);
-    Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default);
+    Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, string? ip = null, CancellationToken ct = default);
     Task<GenericAuthMessage> ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default);
     Task<UserDto> GetMeAsync(Guid userId, CancellationToken ct = default);
     Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default);
@@ -52,6 +52,9 @@ public sealed class AuthService : IAuthService
 
     private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
     private const int MaxCodesPerHour = 5;
+    public const int MaxEmailCodesPerDay = 15;
+    public const int MaxEmailCodesPerIpHour = 20;
+    public const int MaxEmailCodesPerIpDay = 50;
 
     private readonly IIdentityRepository _repo;
     private readonly IPasswordService _passwords;
@@ -131,7 +134,7 @@ public sealed class AuthService : IAuthService
         if (existing is null) _repo.AddUser(user);
         await _repo.SaveChangesAsync(ct);
 
-        await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+        await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct, ip);
         return new GenericAuthMessage { Message = CodeSentMessage };
     }
 
@@ -154,7 +157,7 @@ public sealed class AuthService : IAuthService
         return await CreateSessionAsync(user, null, ip, ct);
     }
 
-    public async Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, CancellationToken ct = default)
+    public async Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, string? ip = null, CancellationToken ct = default)
     {
         await ValidateAsync(_resendValidator, request, ct);
         var email = NormalizeEmail(request.Email);
@@ -165,7 +168,7 @@ public sealed class AuthService : IAuthService
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is not null && !user.IsEmailVerified && user.DeletedAt is null)
-            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct, ip);
         return new GenericAuthMessage { Message = CodeSentMessage };
     }
 
@@ -201,7 +204,7 @@ public sealed class AuthService : IAuthService
         if (!user.IsEmailVerified)
         {
             await _repo.SaveChangesAsync(ct);
-            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct, ip);
             throw new ForbiddenException("Verify your email to continue. We sent you a new code.", NotVerifiedCode);
         }
 
@@ -250,7 +253,7 @@ public sealed class AuthService : IAuthService
         await _repo.SaveChangesAsync(ct);
     }
 
-    public async Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default)
+    public async Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, string? ip = null, CancellationToken ct = default)
     {
         await ValidateAsync(_forgotValidator, request, ct);
         var email = NormalizeEmail(request.Email);
@@ -261,7 +264,7 @@ public sealed class AuthService : IAuthService
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is not null && user.DeletedAt is null)
-            await SendCodeAsync(user, OtpPurpose.ResetPassword, throwWhenThrottled: false, ct);
+            await SendCodeAsync(user, OtpPurpose.ResetPassword, throwWhenThrottled: false, ct, ip);
         return generic;
     }
 
@@ -443,11 +446,18 @@ public sealed class AuthService : IAuthService
         return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = ToDto(user) }, plain, token.ExpiresAt);
     }
 
-    private async Task SendCodeAsync(User user, OtpPurpose purpose, bool throwWhenThrottled, CancellationToken ct)
+    /// <summary>
+    /// Email code cost caps (Prompt 5): per address one a minute, 5 an hour and 15 a day; per IP 20 an hour and
+    /// 50 a day across all addresses. Over a cap nothing is sent and the reply does not change.
+    /// </summary>
+    private async Task SendCodeAsync(User user, OtpPurpose purpose, bool throwWhenThrottled, CancellationToken ct, string? ip = null)
     {
         var cooldownOk = _throttle.TryRecord($"otp-cooldown:{purpose}:{user.Email}", 1, ResendCooldown);
         var hourlyOk = cooldownOk && _throttle.TryRecord($"otp-hourly:{purpose}:{user.Email}", MaxCodesPerHour, TimeSpan.FromHours(1));
-        if (!cooldownOk || !hourlyOk)
+        var dailyOk = hourlyOk && _throttle.TryRecord($"otp-daily:{user.Email}", MaxEmailCodesPerDay, TimeSpan.FromDays(1));
+        var ipOk = dailyOk && (ip is null || (_throttle.TryRecord($"otp-ip-hourly:{ip}", MaxEmailCodesPerIpHour, TimeSpan.FromHours(1))
+                                             && _throttle.TryRecord($"otp-ip-daily:{ip}", MaxEmailCodesPerIpDay, TimeSpan.FromDays(1))));
+        if (!ipOk)
         {
             if (throwWhenThrottled) throw new TooManyRequestsException(ResendWaitMessage);
             return;

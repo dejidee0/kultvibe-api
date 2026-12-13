@@ -109,7 +109,7 @@ public class MeController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> StartPhone([FromBody] StartPhoneVerificationRequest request, [FromServices] IPhoneVerificationService phone, CancellationToken ct)
     {
-        var result = await phone.StartAsync(Me, request, ct);
+        var result = await phone.StartAsync(Me, request, HttpContext.Connection.RemoteIpAddress?.ToString(), ct);
         return StatusCode(StatusCodes.Status202Accepted, ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
     }
 
@@ -506,6 +506,18 @@ public class AdminPhase2Controller : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> SaveAccountsSettings([FromBody] UpdateAccountsSettingsRequest request, [FromServices] IAccountsAccess access, CancellationToken ct)
         => Ok(ApiResponse<AccountsSettingsDto>.SuccessResponse(await access.UpdateSettingsAsync(request, this.Actor(), ct), "Saved"));
+
+    /// <summary>SMS daily cap and security alert thresholds. Takes effect within 30 seconds.</summary>
+    [HttpGet("settings/security")]
+    [ProducesResponseType(typeof(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SecuritySettings([FromServices] KultVibe.Application.Admin.ISecuritySettings settings, CancellationToken ct)
+        => Ok(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>.SuccessResponse(await settings.GetAsync(ct)));
+
+    [HttpPut("settings/security")]
+    [ProducesResponseType(typeof(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> SaveSecuritySettings([FromBody] KultVibe.Application.Admin.UpdateSecuritySettingsRequest request, [FromServices] KultVibe.Application.Admin.ISecuritySettings settings, CancellationToken ct)
+        => Ok(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>.SuccessResponse(await settings.UpdateAsync(request, this.Actor(), ct), "Saved"));
 
     [HttpGet("audit")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<AuditLogDto>>), StatusCodes.Status200OK)]

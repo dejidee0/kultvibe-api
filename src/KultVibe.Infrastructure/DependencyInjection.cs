@@ -83,6 +83,10 @@ public static class DependencyInjection
         services.AddHttpClient<ISponsorLogoService, CloudinarySponsorLogoService>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddScoped<IAdminService, AdminService>();
         services.AddScoped<IAiBudgetGuard, AiBudgetGuard>();
+        services.AddScoped<KultVibe.Infrastructure.Admin.SecuritySettingsService>();
+        services.AddScoped<KultVibe.Application.Admin.ISecuritySettings>(sp => sp.GetRequiredService<KultVibe.Infrastructure.Admin.SecuritySettingsService>());
+        services.AddScoped<KultVibe.Application.Admin.ISmsBudget, KultVibe.Infrastructure.Admin.SmsBudget>();
+        services.AddSingleton<ISecurityAlerts, KultVibe.Infrastructure.Admin.SecurityAlerts>();
 
         // SMS (Termii). Without an API key, base URL and sender ID nothing is ever sent.
         services.Configure<TermiiOptions>(configuration.GetSection(TermiiOptions.SectionName));

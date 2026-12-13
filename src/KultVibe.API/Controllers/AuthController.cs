@@ -63,7 +63,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> ResendOtp([FromBody] ResendOtpRequest request, CancellationToken ct)
     {
-        var result = await _auth.ResendVerificationAsync(request, ct);
+        var result = await _auth.ResendVerificationAsync(request, Ip, ct);
         return StatusCode(StatusCodes.Status202Accepted, ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
     }
 
@@ -133,7 +133,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
     {
-        var result = await _auth.ForgotPasswordAsync(request, ct);
+        var result = await _auth.ForgotPasswordAsync(request, Ip, ct);
         return StatusCode(StatusCodes.Status202Accepted, ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
     }
 

@@ -41,6 +41,22 @@ public interface ISmsSender
     Task<SmsSendResult> SendAsync(string phone234, string message, CancellationToken ct = default);
 }
 
+/// <summary>
+/// Security alerts by email to every admin (through Brevo). Each kind is sent at most once per hour;
+/// every alert is also written to the audit log.
+/// </summary>
+public interface ISecurityAlerts
+{
+    public const string OtpCapReached = "otp-cap";
+    public const string RoleChange = "role-change";
+    public const string AdminSignIn = "admin-sign-in";
+    public const string WebhookSignature = "webhook-signature";
+    public const string Spike = "spike";
+
+    /// <param name="dedupeKey">Alerts with the same kind and key inside an hour are sent once.</param>
+    Task RaiseAsync(string kind, string subject, string detail, string? dedupeKey = null, CancellationToken ct = default);
+}
+
 /// <summary>Who is calling an admin endpoint, for the audit log.</summary>
 public sealed record AdminActor(Guid? UserId, string? Ip);
 
