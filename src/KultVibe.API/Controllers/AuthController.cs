@@ -32,6 +32,7 @@ public class AuthController : ControllerBase
     /// <summary>Create an account and email a 6-digit code. Same reply whether or not the email is already registered.</summary>
     [HttpPost("register")]
     [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthRegister)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -56,6 +57,7 @@ public class AuthController : ControllerBase
     /// <summary>Send a new verification code (one per minute per email).</summary>
     [HttpPost("resend-otp")]
     [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthOtp)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
@@ -68,6 +70,7 @@ public class AuthController : ControllerBase
     /// <summary>Sign in. Wrong email and wrong password get the same 401.</summary>
     [HttpPost("login")]
     [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthLogin)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
@@ -125,6 +128,7 @@ public class AuthController : ControllerBase
     /// <summary>Email a reset code. Same reply whether or not the email has an account.</summary>
     [HttpPost("forgot-password")]
     [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)

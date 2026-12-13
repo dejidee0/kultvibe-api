@@ -167,6 +167,8 @@ public sealed class PublicConfigDto
     public bool PhoneVerification { get; init; }
     public bool OAuthGoogle { get; init; }
     public bool OAuthDiscord { get; init; }
+    /// <summary>Forms must send a Cloudflare Turnstile token (X-Turnstile-Token header).</summary>
+    public bool Turnstile { get; init; }
 }
 
 /// <summary>Who may use accounts right now (Closed / Preview allow-list / Open).</summary>

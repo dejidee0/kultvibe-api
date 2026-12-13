@@ -147,6 +147,10 @@ if (app.Configuration.GetValue<bool>("Features:PhoneVerification")
         "Termii:SenderId (approved sender ID), or turn Features:PhoneVerification off.");
 }
 
+// Turnstile needs its server secret once switched on.
+if (app.Configuration.GetValue<bool>("Features:Turnstile") && string.IsNullOrWhiteSpace(app.Configuration["Turnstile:SecretKey"]))
+    throw new InvalidOperationException("Features:Turnstile is true but Turnstile:SecretKey is not set.");
+
 // ---- Apply pending EF Core migrations on startup ----
 using (var scope = app.Services.CreateScope())
 {

@@ -102,6 +102,7 @@ public class MeController : ControllerBase
 
     /// <summary>Send a 6-digit code by SMS. 404 while Features:PhoneVerification is off.</summary>
     [HttpPost("phone")]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.PhoneOtp)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status404NotFound)]
@@ -537,10 +538,12 @@ public class PublicConfigController : ControllerBase
     {
         var mode = await access.GetModeAsync(ct);
         var f = features.Value;
+        var turnstile = HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("Features:Turnstile");
         return Ok(ApiResponse<PublicConfigDto>.SuccessResponse(new PublicConfigDto
         {
             AccountsMode = mode.ToString(),
             PhoneVerification = f.PhoneVerification,
+            Turnstile = turnstile,
             OAuthGoogle = mode == AccountsMode.Open && f.OAuthGoogle,
             OAuthDiscord = mode == AccountsMode.Open && f.OAuthDiscord,
         }));

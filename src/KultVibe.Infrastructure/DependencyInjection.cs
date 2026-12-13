@@ -51,6 +51,8 @@ public static class DependencyInjection
         services.AddSingleton<IFieldProtector, DataProtectionFieldProtector>();
         services.AddScoped<IMfaService, MfaService>();
         services.AddScoped<ISessionCutoff, SessionCutoff>();
+        services.Configure<TurnstileOptions>(configuration.GetSection(TurnstileOptions.SectionName));
+        services.AddHttpClient<ITurnstileVerifier, CloudflareTurnstileVerifier>(c => c.Timeout = TimeSpan.FromSeconds(10));
         services.AddHttpClient<IAuthEmailSender, BrevoAuthEmailSender>();
         services.AddHttpClient<GoogleOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<DiscordOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));

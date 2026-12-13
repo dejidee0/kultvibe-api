@@ -22,6 +22,7 @@ public class WaitlistController : ControllerBase
 
     /// <summary>Save a waitlist signup and send the confirmation email via Brevo.</summary>
     [HttpPost]
+    [KultVibe.API.Auth.RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.WaitlistSignup)]
     [ProducesResponseType(typeof(ApiResponse<WaitlistSignupResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
