@@ -40,6 +40,7 @@ public sealed class AuthService : IAuthService
     public const string TooManyAttemptsMessage = "Too many attempts. Please try again later.";
     public const string ResendWaitMessage = "Please wait a minute before requesting another code.";
     public const string NotVerifiedCode = "EmailNotVerified";
+    public const string AccountTypeLockedMessage = "Account type is chosen during onboarding and can't be changed here. Contact support.";
 
     private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
     private const int MaxCodesPerHour = 5;
@@ -285,7 +286,14 @@ public sealed class AuthService : IAuthService
             user.Handle = handle;
             user.HandleNormalized = handle.ToLowerInvariant();
         }
-        if (request.UserType is not null) user.UserType = ParseUserType(request.UserType);
+        if (request.UserType is not null)
+        {
+            // The account type is chosen once, during onboarding. Afterwards it is not client-settable
+            // (mass-assignment guard): only the same value is accepted, as a no-op.
+            var type = ParseUserType(request.UserType);
+            if (user.OnboardedAt is not null && type != user.UserType) throw new ValidationException(AccountTypeLockedMessage);
+            user.UserType = type;
+        }
         if (request.CompanyName is not null) user.CompanyName = string.IsNullOrWhiteSpace(request.CompanyName) ? null : request.CompanyName.Trim();
         if (user.UserType == UserType.Brand && string.IsNullOrWhiteSpace(user.CompanyName))
             throw new ValidationException("Company name is required for brands");
