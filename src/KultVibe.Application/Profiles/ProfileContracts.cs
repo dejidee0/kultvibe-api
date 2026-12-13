@@ -53,6 +53,8 @@ public sealed class AvatarUploadSignatureDto
     public string PublicId { get; init; } = string.Empty;
     public string AllowedFormats { get; init; } = string.Empty;
     public long MaxBytes { get; init; }
+    /// <summary>Signed incoming transformation (strips EXIF). Send it as the "transformation" form field when present.</summary>
+    public string? Transformation { get; init; }
 }
 
 public sealed class ConfirmAvatarRequest

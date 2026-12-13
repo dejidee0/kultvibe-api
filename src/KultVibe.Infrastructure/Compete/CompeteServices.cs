@@ -245,7 +245,9 @@ public sealed class TournamentService : ITournamentService
         {
             Id = t.Id, Title = t.Title, Game = t.Game, Format = t.Format.ToString(), Status = t.Status.ToString(), Capacity = t.Capacity,
             RegisteredCount = t.RegisteredCount, RegistrationDeadline = t.RegistrationDeadline, StartsAt = t.StartsAt, MinElo = t.MinElo,
-            PrizeDescription = t.PrizeDescription, SponsorName = t.SponsorName, Rules = t.Rules, Schedule = t.Schedule, City = t.City,
+            // Sanitised again on the way out, so text stored before Prompt 5 is safe too.
+            PrizeDescription = KultVibe.Application.Common.RichTextSanitizer.Sanitize(t.PrizeDescription), SponsorName = t.SponsorName,
+            Rules = KultVibe.Application.Common.RichTextSanitizer.Sanitize(t.Rules), Schedule = KultVibe.Application.Common.RichTextSanitizer.Sanitize(t.Schedule), City = t.City,
             RegistrationOpen = t.RegistrationOpen(Now),
             IsRegistered = viewerId is null ? null : registered,
             Players = regs.Select(refs.Get).Where(p => p.Handle is not null).ToArray(),
@@ -507,10 +509,11 @@ public sealed class TournamentService : ITournamentService
         t.RegistrationDeadline = DateTime.SpecifyKind(r.RegistrationDeadline.ToUniversalTime(), DateTimeKind.Utc);
         t.StartsAt = DateTime.SpecifyKind(r.StartsAt.ToUniversalTime(), DateTimeKind.Utc);
         t.MinElo = r.MinElo;
-        t.PrizeDescription = Blank(r.PrizeDescription);
         t.SponsorName = Blank(r.SponsorName);
-        t.Rules = Blank(r.Rules);
-        t.Schedule = Blank(r.Schedule);
+        // Rich text: allow-listed markdown only (no HTML, no unsafe links), before storing.
+        t.Rules = KultVibe.Application.Common.RichTextSanitizer.Sanitize(r.Rules);
+        t.Schedule = KultVibe.Application.Common.RichTextSanitizer.Sanitize(r.Schedule);
+        t.PrizeDescription = KultVibe.Application.Common.RichTextSanitizer.Sanitize(r.PrizeDescription);
         t.City = ProfileValues.Canonical(r.City, ProfileValues.Cities);
         t.Platform = string.IsNullOrWhiteSpace(r.Platform) ? null : Platforms.First(p => p.Equals(r.Platform.Trim(), StringComparison.OrdinalIgnoreCase));
         t.CheckInAt = r.CheckInAt is null ? null : DateTime.SpecifyKind(r.CheckInAt.Value.ToUniversalTime(), DateTimeKind.Utc);
@@ -551,15 +554,16 @@ public sealed class MatchService : IMatchService
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
+    public const string EvidenceLinkMessage = "Evidence link must be an https link to YouTube, Twitch, X, TikTok, Instagram, Facebook, Imgur, Google Drive, Discord, Streamable or Kick";
+
     public async Task<MatchSummaryDto> RecordAsync(RecordMatchRequest request, AdminActor actor, CancellationToken ct = default)
     {
         var errors = new List<string>();
         if (string.IsNullOrWhiteSpace(request.PlayerAHandle) || string.IsNullOrWhiteSpace(request.PlayerBHandle)) errors.Add("Both players are required");
         if (string.IsNullOrWhiteSpace(request.WinnerHandle)) errors.Add("Winner is required");
         if (request.ScoreA is < 0 or > 999 || request.ScoreB is < 0 or > 999) errors.Add("Scores must be between 0 and 999");
-        if (!string.IsNullOrWhiteSpace(request.EvidenceUrl) && (request.EvidenceUrl.Length > 500
-            || !Uri.TryCreate(request.EvidenceUrl.Trim(), UriKind.Absolute, out var u) || u.Scheme is not ("http" or "https")))
-            errors.Add("Evidence link must be a full http(s) URL");
+        if (!string.IsNullOrWhiteSpace(request.EvidenceUrl) && !KultVibe.Application.Common.UrlAllowList.IsAllowed(request.EvidenceUrl, KultVibe.Application.Common.UrlAllowList.EvidenceHosts))
+            errors.Add(EvidenceLinkMessage);
         if (request.PlayedAt is { } played && played.ToUniversalTime() > Now.AddMinutes(5)) errors.Add("Match time cannot be in the future");
         if (errors.Count > 0) throw new ValidationException(errors);
 
@@ -808,7 +812,8 @@ public sealed class CloudinarySponsorLogoService : ISponsorLogoService
         if (!fullId.StartsWith(Folder(tournamentId) + "/", StringComparison.Ordinal) || fullId.Length > 200 || fullId.Contains(".."))
             throw new ValidationException("That upload does not belong to this tournament");
         var resource = await CloudinaryApi.GetResourceAsync(_http, _options, fullId, ct) ?? throw new ValidationException("Upload not found. Try again.");
-        if (!CloudinaryApi.ImageFormats.Contains(resource.Format?.ToLowerInvariant()) || resource.Bytes <= 0 || resource.Bytes > _options.MaxSponsorLogoBytes)
+        if (!CloudinaryApi.ImageFormats.Contains(resource.Format?.ToLowerInvariant()) || resource.Bytes <= 0 || resource.Bytes > _options.MaxSponsorLogoBytes
+            || !await CloudinaryApi.HasImageSignatureAsync(_http, resource, ct))
         {
             await CloudinaryApi.DestroyAsync(_http, _options, _time, fullId, ct);
             throw new ValidationException($"Logo must be a JPG, PNG or WebP image up to {_options.MaxSponsorLogoBytes / 1024} KB");

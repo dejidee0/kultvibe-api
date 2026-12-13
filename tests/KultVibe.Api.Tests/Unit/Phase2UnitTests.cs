@@ -287,7 +287,8 @@ public class CloudinaryAvatarTests
         Assert.Equal($"kultvibe/avatars/{user:N}", sig.Folder);
         Assert.Equal("jpg,jpeg,png,webp", sig.AllowedFormats);
         var expected = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            $"allowed_formats={sig.AllowedFormats}&folder={sig.Folder}&public_id={sig.PublicId}&timestamp={sig.Timestamp}secret"))).ToLowerInvariant();
+            $"allowed_formats={sig.AllowedFormats}&folder={sig.Folder}&public_id={sig.PublicId}&timestamp={sig.Timestamp}&transformation={sig.Transformation}secret"))).ToLowerInvariant();
+        Assert.Equal("c_limit,w_1024,h_1024", sig.Transformation);
         Assert.Equal(expected, sig.Signature);
         Assert.Equal(1000, sig.MaxBytes);
     }

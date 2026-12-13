@@ -346,19 +346,7 @@ public sealed class CloudinaryAvatarService : IAvatarService
     public Task<AvatarUploadSignatureDto> CreateSignatureAsync(Guid userId, CancellationToken ct = default)
     {
         EnsureConfigured();
-        var timestamp = _time.GetUtcNow().ToUnixTimeSeconds();
-        var folder = Folder(userId);
-        var publicId = Guid.NewGuid().ToString("N");
-        var formats = string.Join(",", AllowedFormats);
-        var signature = Sign(new SortedDictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["allowed_formats"] = formats, ["folder"] = folder, ["public_id"] = publicId, ["timestamp"] = timestamp.ToString(),
-        });
-        return Task.FromResult(new AvatarUploadSignatureDto
-        {
-            UploadUrl = $"https://api.cloudinary.com/v1_1/{_options.CloudName}/image/upload", ApiKey = _options.ApiKey, Timestamp = timestamp,
-            Signature = signature, Folder = folder, PublicId = publicId, AllowedFormats = formats, MaxBytes = _options.MaxAvatarBytes,
-        });
+        return Task.FromResult(CloudinaryApi.CreateSignature(_options, _time, Folder(userId), _options.MaxAvatarBytes));
     }
 
     public async Task<string> ConfirmAsync(Guid userId, ConfirmAvatarRequest request, CancellationToken ct = default)
@@ -369,7 +357,8 @@ public sealed class CloudinaryAvatarService : IAvatarService
             throw new ValidationException("That upload does not belong to your account");
 
         var resource = await GetResourceAsync(fullId, ct) ?? throw new ValidationException("Upload not found. Try again.");
-        if (!AllowedFormats.Contains(resource.Format?.ToLowerInvariant()) || resource.Bytes > _options.MaxAvatarBytes || resource.Bytes <= 0)
+        if (!AllowedFormats.Contains(resource.Format?.ToLowerInvariant()) || resource.Bytes > _options.MaxAvatarBytes || resource.Bytes <= 0
+            || !await CloudinaryApi.HasImageSignatureAsync(_http, resource, ct))
         {
             await DestroyAsync(fullId, ct);
             throw new ValidationException($"Avatar must be a JPG, PNG or WebP image up to {_options.MaxAvatarBytes / (1024 * 1024)} MB");
@@ -399,8 +388,6 @@ public sealed class CloudinaryAvatarService : IAvatarService
         if (!IsConfigured) throw new BusinessRuleException("Avatar uploads are not set up yet");
     }
 
-    private string Sign(SortedDictionary<string, string> parameters) => CloudinaryApi.Sign(_options, parameters);
-
     private Task<CloudinaryApi.Resource?> GetResourceAsync(string publicId, CancellationToken ct) => CloudinaryApi.GetResourceAsync(_http, _options, publicId, ct);
     private Task DestroyAsync(string publicId, CancellationToken ct) => CloudinaryApi.DestroyAsync(_http, _options, _time, publicId, ct);
 }
@@ -416,7 +403,13 @@ public static class CloudinaryApi
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(toSign))).ToLowerInvariant();
     }
 
-    /// <summary>A signature that pins folder, public id and formats: the browser cannot upload anywhere else.</summary>
+    /// <summary>
+    /// Incoming transformation: Cloudinary re-encodes the upload before storing it, which drops EXIF and
+    /// other metadata (camera, GPS location) from the stored original, and caps its size.
+    /// </summary>
+    public const string UploadTransformation = "c_limit,w_1024,h_1024";
+
+    /// <summary>A signature that pins folder, public id, formats and the metadata-stripping transformation.</summary>
     public static AvatarUploadSignatureDto CreateSignature(CloudinaryOptions options, TimeProvider time, string folder, long maxBytes)
     {
         var timestamp = time.GetUtcNow().ToUnixTimeSeconds();
@@ -425,11 +418,13 @@ public static class CloudinaryApi
         var signature = Sign(options, new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["allowed_formats"] = formats, ["folder"] = folder, ["public_id"] = publicId, ["timestamp"] = timestamp.ToString(),
+            ["transformation"] = UploadTransformation,
         });
         return new AvatarUploadSignatureDto
         {
             UploadUrl = $"https://api.cloudinary.com/v1_1/{options.CloudName}/image/upload", ApiKey = options.ApiKey, Timestamp = timestamp,
             Signature = signature, Folder = folder, PublicId = publicId, AllowedFormats = formats, MaxBytes = maxBytes,
+            Transformation = UploadTransformation,
         };
     }
 
@@ -438,6 +433,32 @@ public static class CloudinaryApi
         [JsonPropertyName("bytes")] public long Bytes { get; set; }
         [JsonPropertyName("format")] public string? Format { get; set; }
         [JsonPropertyName("version")] public long Version { get; set; }
+        [JsonPropertyName("secure_url")] public string? SecureUrl { get; set; }
+    }
+
+    /// <summary>
+    /// Reads the first bytes of the stored file and checks the magic number matches the format Cloudinary
+    /// reports (JPEG, PNG or WebP). A file that only claims to be an image fails.
+    /// </summary>
+    public static async Task<bool> HasImageSignatureAsync(HttpClient http, Resource resource, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(resource.SecureUrl, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps
+            || !url.Host.Equals("res.cloudinary.com", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, KultVibe.Application.Common.ImageSignature.BytesNeeded - 1);
+            using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!res.IsSuccessStatusCode) return false;
+            await using var stream = await res.Content.ReadAsStreamAsync(ct);
+            var head = new byte[KultVibe.Application.Common.ImageSignature.BytesNeeded];
+            var read = 0;
+            while (read < head.Length && await stream.ReadAsync(head.AsMemory(read), ct) is var n and > 0) read += n;
+            var detected = KultVibe.Application.Common.ImageSignature.Detect(head.AsSpan(0, read));
+            var claimed = resource.Format?.ToLowerInvariant() == "jpeg" ? "jpg" : resource.Format?.ToLowerInvariant();
+            return detected is not null && detected == claimed;
+        }
+        catch (HttpRequestException) { return false; }
     }
 
     public static async Task<Resource?> GetResourceAsync(HttpClient http, CloudinaryOptions options, string publicId, CancellationToken ct)

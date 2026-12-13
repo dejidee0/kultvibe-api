@@ -26,7 +26,10 @@ builder.AddIdentityModule();
 builder.AddPhase2Module();
 builder.AddGlobalRateLimits();
 builder.AddCloudflareOriginLock();
-builder.WebHost.ConfigureKestrel(o => o.AddServerHeader = false);
+// JSON bodies are small (uploads go straight to Cloudinary): cap every request body at 1 MB (C4).
+const long MaxRequestBodyBytes = 1_048_576;
+builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader = false; o.Limits.MaxRequestBodySize = MaxRequestBodyBytes; });
+builder.Services.Configure<Microsoft.AspNetCore.Builder.IISServerOptions>(o => o.MaxRequestBodySize = MaxRequestBodyBytes);
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
