@@ -101,11 +101,12 @@ public class AuthEndpointTests : IClassFixture<KultVibeApiFactory>
         Assert.Equal(email, session.User.Email);
         Assert.InRange(session.AccessTokenExpiresAt, _factory.Clock.GetUtcNow().UtcDateTime.AddMinutes(14), _factory.Clock.GetUtcNow().UtcDateTime.AddMinutes(16));
 
-        var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"), c => c.StartsWith("kv_refresh="));
+        var cookie = Assert.Single(response.Headers.GetValues("Set-Cookie"), c => c.StartsWith("__Host-kv_refresh="));
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("path=/api/auth", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("path=/;", cookie + ";", StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("domain=", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("refresh", await response.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
     }
 
@@ -201,7 +202,7 @@ public class AuthEndpointTests : IClassFixture<KultVibeApiFactory>
         var attacker = _factory.CreateHttpsClient(handleCookies: false);
         using var replay = new HttpRequestMessage(HttpMethod.Post, "/api/auth/refresh");
         replay.Headers.Add("X-KV-Client", "web");
-        replay.Headers.Add("Cookie", $"kv_refresh={stolen}");
+        replay.Headers.Add("Cookie", $"__Host-kv_refresh={stolen}");
         Assert.Equal(HttpStatusCode.Unauthorized, (await attacker.SendAsync(replay)).StatusCode);
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.RefreshAsync()).StatusCode);
@@ -232,7 +233,7 @@ public class AuthEndpointTests : IClassFixture<KultVibeApiFactory>
 
         using var replay = new HttpRequestMessage(HttpMethod.Post, "/api/auth/refresh");
         replay.Headers.Add("X-KV-Client", "web");
-        replay.Headers.Add("Cookie", $"kv_refresh={token}");
+        replay.Headers.Add("Cookie", $"__Host-kv_refresh={token}");
         Assert.Equal(HttpStatusCode.Unauthorized, (await _factory.CreateHttpsClient(handleCookies: false).SendAsync(replay)).StatusCode);
     }
 

@@ -215,18 +215,33 @@ public sealed class RequiresAccountsOpenAttribute : Attribute, IAsyncActionFilte
 }
 
 /// <summary>
-/// Cookie-authenticated endpoints (refresh, logout) need this header. A cross-site form or
-/// image cannot set it, and a cross-site fetch that sets it must pass the CORS preflight.
+/// CSRF defence for cookie-authenticated endpoints (refresh, logout, MFA, sign out everywhere):
+/// 1. the X-KV-Client anti-forgery header: a cross-site form or image cannot set it, and a cross-site
+///    fetch that sets it must pass the CORS preflight;
+/// 2. an Origin check: when the browser sends Origin (it always does on POST), it must be one of
+///    CORS:AllowedOrigins or this API's own origin. Non-browser clients send no Origin and cannot be CSRF'd.
 /// </summary>
 [AttributeUsage(AttributeTargets.Method)]
 public sealed class RequiresClientHeaderAttribute : Attribute, IActionFilter
 {
     public const string HeaderName = "X-KV-Client";
+    public const string BadOriginMessage = "This request came from a site we don't trust.";
 
     public void OnActionExecuting(ActionExecutingContext context)
     {
-        if (!context.HttpContext.Request.Headers.ContainsKey(HeaderName))
+        var request = context.HttpContext.Request;
+        if (!request.Headers.ContainsKey(HeaderName))
+        {
             context.Result = new BadRequestObjectResult(ApiResponse.FailureResponse($"Missing {HeaderName} header"));
+            return;
+        }
+        var origin = request.Headers.Origin.ToString();
+        if (string.IsNullOrEmpty(origin)) return;
+        var configured = context.HttpContext.RequestServices.GetRequiredService<IConfiguration>()["CORS:AllowedOrigins"] ?? string.Empty;
+        var allowed = configured.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Append($"{request.Scheme}://{request.Host}");
+        if (!allowed.Contains(origin.TrimEnd('/'), StringComparer.OrdinalIgnoreCase))
+            context.Result = new ObjectResult(ApiResponse.FailureResponse(BadOriginMessage)) { StatusCode = StatusCodes.Status403Forbidden };
     }
 
     public void OnActionExecuted(ActionExecutedContext context) { }
@@ -236,28 +251,50 @@ public sealed class RequiresClientHeaderAttribute : Attribute, IActionFilter
 public sealed class RefreshCookieOptions
 {
     public const string SectionName = "Auth:RefreshCookie";
-    public const string CookieName = "kv_refresh";
+    /// <summary>
+    /// __Host- prefix (Prompt 5, C3): the browser only accepts it with Secure, Path=/ and no Domain, so no
+    /// other subdomain can set or shadow it.
+    /// </summary>
+    public const string CookieName = "__Host-kv_refresh";
+    /// <summary>The pre-Prompt 5 cookie (Path=/api/auth). Still read so nobody is signed out by the switch; cleared on use.</summary>
+    public const string LegacyCookieName = "kv_refresh";
 
-    /// <summary>Lax works for www.kultvibe.com -> api.kultvibe.com (same site). None is only for cross-site setups.</summary>
-    public string SameSite { get; set; } = "Lax";
+    /// <summary>
+    /// Strict works because www.kultvibe.com and api.kultvibe.com are the same site. None would only be
+    /// needed for a cross-site front end (it then relies on the Origin and header checks alone).
+    /// </summary>
+    public string SameSite { get; set; } = "Strict";
 }
 
 public static class RefreshCookie
 {
     public static void Set(HttpResponse response, string token, DateTime expiresAt, RefreshCookieOptions options)
-        => response.Cookies.Append(RefreshCookieOptions.CookieName, token, Build(expiresAt, options));
+    {
+        response.Cookies.Append(RefreshCookieOptions.CookieName, token, Build(expiresAt, options));
+        ClearLegacy(response);
+    }
 
     public static void Clear(HttpResponse response, RefreshCookieOptions options)
-        => response.Cookies.Delete(RefreshCookieOptions.CookieName, Build(DateTime.UnixEpoch, options));
+    {
+        response.Cookies.Delete(RefreshCookieOptions.CookieName, Build(DateTime.UnixEpoch, options));
+        ClearLegacy(response);
+    }
 
-    public static string? Read(HttpRequest request) => request.Cookies[RefreshCookieOptions.CookieName];
+    public static string? Read(HttpRequest request)
+        => request.Cookies[RefreshCookieOptions.CookieName] is { Length: > 0 } current ? current : request.Cookies[RefreshCookieOptions.LegacyCookieName];
+
+    private static void ClearLegacy(HttpResponse response)
+    {
+        if (response.HttpContext.Request.Cookies.ContainsKey(RefreshCookieOptions.LegacyCookieName))
+            response.Cookies.Delete(RefreshCookieOptions.LegacyCookieName, new CookieOptions { HttpOnly = true, Secure = true, Path = "/api/auth", SameSite = SameSiteMode.Lax });
+    }
 
     private static CookieOptions Build(DateTime expiresAt, RefreshCookieOptions options) => new()
     {
         HttpOnly = true,
         Secure = true,
-        SameSite = Enum.TryParse<SameSiteMode>(options.SameSite, true, out var mode) ? mode : SameSiteMode.Lax,
-        Path = "/api/auth",
+        SameSite = Enum.TryParse<SameSiteMode>(options.SameSite, true, out var mode) ? mode : SameSiteMode.Strict,
+        Path = "/",
         Expires = expiresAt,
         IsEssential = true,
     };

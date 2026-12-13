@@ -23,5 +23,6 @@
 - 2026-12-02: Accounts ship closed: Features:AccountsOpen (default false) makes every account endpoint answer 404, so deploying Phase 2 does not open public registration. With accounts closed a missing Jwt:Secret is tolerated; with accounts open it stops startup.
 - 2026-12-02: Password rule is minimum length 8 only (TDD 9); the register board's "one number" hint was changed to match.
 - 2026-12-02: Refresh token cookie is SameSite=Lax, Path=/api/auth; refresh and logout also need an X-KV-Client header. OAuth exchange sets the cookie (rather than the callback) so the session is created by a POST.
+- 2026-12-13: Refresh cookie renamed to `__Host-kv_refresh` (Path=/, SameSite=Strict); the legacy cookie is read once and cleared. Cookie endpoints also check Origin against CORS:AllowedOrigins (Prompt 5, C3).
 - 2026-12-02: Admin endpoints accept Basic auth only until the first user has the Admin role (POST /api/admin/bootstrap); after that, Admin JWTs only.
 - 2026-12-02: Register returns the same 202 for new and existing emails; an unverified account can be re-registered (the inbox owner finishes verification).
