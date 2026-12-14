@@ -163,10 +163,26 @@ if (app.Configuration.GetValue<bool>("Features:Turnstile") && string.IsNullOrWhi
     throw new InvalidOperationException("Features:Turnstile is true but Turnstile:SecretKey is not set.");
 
 // ---- Apply pending EF Core migrations on startup ----
+// E2: the app can run as a least-privilege database user. Schema changes then use a separate login
+// (ConnectionStrings:MigrationConnection, the database owner). Database:MigrateOnStartup=false skips
+// them entirely, for when migrations are applied as a separate step. See docs/SECURITY.md.
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    db.Database.Migrate();
+    if (app.Configuration.GetValue("Database:MigrateOnStartup", true))
+    {
+        var migrationConnection = app.Configuration.GetConnectionString("MigrationConnection");
+        if (string.IsNullOrWhiteSpace(migrationConnection))
+        {
+            db.Database.Migrate();
+        }
+        else
+        {
+            var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlServer(migrationConnection).Options;
+            using var owner = new ApplicationDbContext(options);
+            owner.Database.Migrate();
+        }
+    }
     // E1: encrypt any phone numbers and OAuth ids stored before field encryption (no-op afterwards).
     await KultVibe.Infrastructure.Identity.FieldEncryptionBackfill.RunAsync(db,
         scope.ServiceProvider.GetRequiredService<KultVibe.Application.Identity.IFieldProtector>(), app.Logger);
