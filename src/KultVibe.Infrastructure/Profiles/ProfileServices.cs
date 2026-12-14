@@ -252,9 +252,11 @@ public sealed class AccountDataService : IAccountDataService
     private readonly TimeProvider _time;
     private readonly ILogger<AccountDataService> _logger;
 
-    public AccountDataService(ApplicationDbContext db, IAvatarService avatars, TimeProvider time, ILogger<AccountDataService> logger)
+    private readonly IFieldProtector _fields;
+
+    public AccountDataService(ApplicationDbContext db, IAvatarService avatars, TimeProvider time, ILogger<AccountDataService> logger, IFieldProtector fields)
     {
-        _db = db; _avatars = avatars; _time = time; _logger = logger;
+        _db = db; _avatars = avatars; _time = time; _logger = logger; _fields = fields;
     }
 
     public async Task<object> ExportAsync(Guid userId, CancellationToken ct = default)
@@ -266,7 +268,7 @@ public sealed class AccountDataService : IAccountDataService
             account = new
             {
                 u.Id, u.Email, u.Handle, UserType = u.UserType.ToString(), u.CompanyName, u.Interests, u.Games, u.City, u.Region, u.Bio, u.AvatarUrl, u.MainGame,
-                u.Phone, u.PhoneVerifiedAt, u.EmailVerifiedAt, u.OnboardedAt, u.LastLoginAt, u.CreatedAt, u.IsFoundingMember, u.FoundingNumber,
+                Phone = _fields.PhoneOf(u), u.PhoneVerifiedAt, u.EmailVerifiedAt, u.OnboardedAt, u.LastLoginAt, u.CreatedAt, u.IsFoundingMember, u.FoundingNumber,
                 u.ReferralCode, u.ReferredByCode, u.Source, Roles = u.Roles.Select(r => r.Role.ToString()),
             },
             signIns = await _db.ExternalLogins.AsNoTracking().Where(e => e.UserId == userId).Select(e => new { Provider = e.Provider.ToString(), e.Email, e.CreatedAt }).ToListAsync(ct),
@@ -297,6 +299,7 @@ public sealed class AccountDataService : IAccountDataService
         user.Handle = null; user.HandleNormalized = null; user.PasswordHash = null; user.CompanyName = null;
         user.Bio = null; user.AvatarUrl = null; user.AvatarPublicId = null; user.City = null; user.Region = null; user.MainGame = null;
         user.Games = null; user.Interests = null; user.Phone = null; user.PhoneVerifiedAt = null;
+        user.PhoneEncrypted = null; user.PhoneHash = null;
         user.TokensValidAfter = now;
         await _db.RefreshTokens.Where(t => t.UserId == userId && t.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now).SetProperty(t => t.RevokedReason, "account-deleted"), ct);

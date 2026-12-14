@@ -18,6 +18,8 @@ var builder = WebApplication.CreateBuilder(args);
 // ---- Layer registration (Clean Architecture composition root) ----
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+// E1: Data Protection key ring (encrypted with DataProtection:MasterKey) and the blind-index key.
+KultVibe.Infrastructure.Identity.DataProtectionSetup.AddFieldEncryption(builder.Services, builder.Configuration, builder.Environment.ContentRootPath, builder.Environment.IsProduction());
 
 // ---- Identity module: JWT bearer, Admin policy (Basic only until the first admin exists), auth rate limits ----
 builder.AddIdentityModule();
@@ -165,6 +167,9 @@ using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
     db.Database.Migrate();
+    // E1: encrypt any phone numbers and OAuth ids stored before field encryption (no-op afterwards).
+    await KultVibe.Infrastructure.Identity.FieldEncryptionBackfill.RunAsync(db,
+        scope.ServiceProvider.GetRequiredService<KultVibe.Application.Identity.IFieldProtector>(), app.Logger);
 }
 
 // ---- Middleware pipeline ----

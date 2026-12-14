@@ -25,8 +25,8 @@ public sealed class IdentityRepository : IIdentityRepository
     public Task<bool> AnyAdminAsync(CancellationToken ct = default)
         => _db.UserRoles.AnyAsync(r => r.Role == Role.Admin, ct);
 
-    public Task<bool> PhoneTakenAsync(string phone234, Guid exceptUserId, CancellationToken ct = default)
-        => _db.Users.AnyAsync(u => u.Phone == phone234 && u.Id != exceptUserId && u.DeletedAt == null, ct);
+    public Task<bool> PhoneTakenAsync(string phone234, string phoneIndex, Guid exceptUserId, CancellationToken ct = default)
+        => _db.Users.AnyAsync(u => (u.PhoneHash == phoneIndex || u.Phone == phone234) && u.Id != exceptUserId && u.DeletedAt == null, ct);
 
     public void AddUser(User user) => _db.Users.Add(user);
 
@@ -54,8 +54,8 @@ public sealed class IdentityRepository : IIdentityRepository
         => _db.RefreshTokens.Where(t => t.UserId == userId && t.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now).SetProperty(t => t.RevokedReason, reason), ct);
 
-    public Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider provider, string providerUserId, CancellationToken ct = default)
-        => _db.ExternalLogins.FirstOrDefaultAsync(e => e.Provider == provider && e.ProviderUserId == providerUserId, ct);
+    public Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider provider, string providerKey, string rawProviderUserId, CancellationToken ct = default)
+        => _db.ExternalLogins.FirstOrDefaultAsync(e => e.Provider == provider && (e.ProviderUserId == providerKey || e.ProviderUserId == rawProviderUserId), ct);
 
     public void AddExternalLogin(ExternalLogin login) => _db.ExternalLogins.Add(login);
 

@@ -438,3 +438,6 @@ publish-out/
 
 # Local development settings: secrets live in dotnet user-secrets (see appsettings.Development.example.json)
 src/KultVibe.API/appsettings.Development.json
+
+# Data Protection key ring (Prompt 5, E1). Never commit keys.
+**/App_Data/

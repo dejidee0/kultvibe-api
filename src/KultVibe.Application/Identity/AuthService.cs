@@ -77,6 +77,10 @@ public sealed class AuthService : IAuthService
     private readonly ISessionCutoff? _cutoff;
     private readonly ILoginLockout? _lockout;
     private readonly KultVibe.Application.Common.INotificationEmailSender? _ownerAlerts;
+    private readonly IFieldProtector? _fields;
+
+    /// <summary>UserDto with the phone decrypted for its masked form.</summary>
+    private UserDto Dto(User user) => ToDto(user, _fields.PhoneOf(user));
 
     public AuthService(
         IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
@@ -85,9 +89,9 @@ public sealed class AuthService : IAuthService
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
         IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null, ISessionCutoff? cutoff = null,
-        ILoginLockout? lockout = null, KultVibe.Application.Common.INotificationEmailSender? ownerAlerts = null)
+        ILoginLockout? lockout = null, KultVibe.Application.Common.INotificationEmailSender? ownerAlerts = null, IFieldProtector? fields = null)
     {
-        _cutoff = cutoff; _lockout = lockout; _ownerAlerts = ownerAlerts;
+        _cutoff = cutoff; _lockout = lockout; _ownerAlerts = ownerAlerts; _fields = fields;
         _lifecycle = lifecycle;
         _access = access;
         _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
@@ -294,7 +298,7 @@ public sealed class AuthService : IAuthService
     {
         var user = await _repo.FindUserByIdAsync(userId, ct);
         if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
-        return ToDto(user);
+        return Dto(user);
     }
 
     public async Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default)
@@ -343,7 +347,7 @@ public sealed class AuthService : IAuthService
         }
 
         await _repo.SaveChangesAsync(ct);
-        return ToDto(user);
+        return Dto(user);
     }
 
     public async Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default)
@@ -354,7 +358,7 @@ public sealed class AuthService : IAuthService
             throw new NotFoundException("No verified account uses that email");
         user.Roles.Add(new UserRole { UserId = user.Id, Role = Role.Admin, GrantedAt = Now });
         await _repo.SaveChangesAsync(ct);
-        return ToDto(user);
+        return Dto(user);
     }
 
     public Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default)
@@ -443,7 +447,7 @@ public sealed class AuthService : IAuthService
         }
 
         var (access, expires) = _tokens.Issue(user, mfaVerifiedAt);
-        return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = ToDto(user) }, plain, token.ExpiresAt);
+        return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = Dto(user) }, plain, token.ExpiresAt);
     }
 
     /// <summary>
@@ -530,7 +534,7 @@ public sealed class AuthService : IAuthService
     private static string[] Split(string? csv)
         => csv?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? Array.Empty<string>();
 
-    public static UserDto ToDto(User user) => new()
+    public static UserDto ToDto(User user, string? phone = null) => new()
     {
         Id = user.Id,
         Email = user.Email,
@@ -548,7 +552,7 @@ public sealed class AuthService : IAuthService
         AvatarUrl = user.AvatarUrl,
         Region = user.Region,
         MainGame = user.MainGame,
-        PhoneMasked = user.PhoneVerifiedAt is null ? null : PhoneNumbers.Mask(user.Phone),
+        PhoneMasked = user.PhoneVerifiedAt is null ? null : PhoneNumbers.Mask(phone ?? user.Phone),
         PhoneVerified = user.PhoneVerifiedAt is not null,
         IsFoundingMember = user.IsFoundingMember,
         FoundingNumber = user.FoundingNumber,

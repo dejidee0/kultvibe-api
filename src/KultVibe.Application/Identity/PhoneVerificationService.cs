@@ -74,11 +74,13 @@ public sealed class PhoneVerificationService : IPhoneVerificationService
     private readonly TimeProvider _time;
     private readonly ILogger<PhoneVerificationService> _logger;
     private readonly ISmsBudget? _budget;
+    private readonly IFieldProtector? _fields;
 
     public PhoneVerificationService(IIdentityRepository repo, ISecretGenerator secrets, IAttemptThrottle throttle, ISmsSender sms,
-        IAccountLifecycle lifecycle, IOptions<AccountFeatures> features, TimeProvider time, ILogger<PhoneVerificationService> logger, ISmsBudget? budget = null)
+        IAccountLifecycle lifecycle, IOptions<AccountFeatures> features, TimeProvider time, ILogger<PhoneVerificationService> logger, ISmsBudget? budget = null,
+        IFieldProtector? fields = null)
     {
-        _budget = budget;
+        _budget = budget; _fields = fields;
         _repo = repo; _secrets = secrets; _throttle = throttle; _sms = sms; _lifecycle = lifecycle;
         _features = features.Value; _time = time; _logger = logger;
     }
@@ -93,8 +95,8 @@ public sealed class PhoneVerificationService : IPhoneVerificationService
         if (!Enabled) throw new NotFoundException(DisabledMessage);
         var phone = PhoneNumbers.Normalise(request.Phone) ?? throw new ValidationException("Enter a valid Nigerian mobile number");
         var user = await LoadAsync(userId, ct);
-        if (user.Phone == phone && user.PhoneVerifiedAt is not null) throw new ConflictException("This number is already verified on your account");
-        if (await _repo.PhoneTakenAsync(phone, user.Id, ct)) throw new ConflictException("This number is already in use");
+        if (_fields.PhoneOf(user) == phone && user.PhoneVerifiedAt is not null) throw new ConflictException("This number is already verified on your account");
+        if (await _repo.PhoneTakenAsync(phone, _fields?.PhoneIndex(phone) ?? phone, user.Id, ct)) throw new ConflictException("This number is already in use");
 
         // Cost caps (Prompt 5): per number, per account and per IP, hourly and daily.
         var ok = _throttle.TryRecord($"phone-cooldown:{phone}", 1, Cooldown)
@@ -116,7 +118,9 @@ public sealed class PhoneVerificationService : IPhoneVerificationService
             Purpose = OtpPurpose.VerifyPhone,
             CodeHash = _secrets.HashOtp(code, user.Id, OtpPurpose.VerifyPhone),
             ExpiresAt = Now + OtpCode.Lifetime,
-            Destination = phone,
+            // Encrypted at rest (E1); the plain column is only written when no protector is configured (unit tests).
+            Destination = _fields is null ? phone : null,
+            DestinationEncrypted = _fields?.Protect(ProtectedFields.Phone, phone),
         };
         _repo.AddOtp(otp);
         await _repo.SaveChangesAsync(ct);
@@ -147,7 +151,8 @@ public sealed class PhoneVerificationService : IPhoneVerificationService
             throw new TooManyRequestsException(AuthService.TooManyAttemptsMessage);
 
         var otp = await _repo.FindLatestOtpAsync(user.Id, OtpPurpose.VerifyPhone, ct);
-        if (otp is null || !otp.IsUsable(Now) || otp.Destination is null) throw new ValidationException(AuthService.InvalidCodeMessage);
+        var destination = _fields?.Unprotect(ProtectedFields.Phone, otp?.DestinationEncrypted) ?? otp?.Destination;
+        if (otp is null || !otp.IsUsable(Now) || destination is null) throw new ValidationException(AuthService.InvalidCodeMessage);
         otp.Attempts++;
         if (!_secrets.FixedTimeEquals(otp.CodeHash, _secrets.HashOtp(request.Code.Trim(), user.Id, OtpPurpose.VerifyPhone)))
         {
@@ -155,11 +160,11 @@ public sealed class PhoneVerificationService : IPhoneVerificationService
             throw new ValidationException(AuthService.InvalidCodeMessage);
         }
         otp.ConsumedAt = Now;
-        user.Phone = otp.Destination;
+        if (_fields is null) user.Phone = destination; else _fields.SetPhone(user, destination);
         user.PhoneVerifiedAt = Now;
         await _repo.SaveChangesAsync(ct);
         await _lifecycle.OnVerifiedAsync(user.Id, ct);
-        return AuthService.ToDto(user);
+        return AuthService.ToDto(user, destination);
     }
 
     private async Task<User> LoadAsync(Guid userId, CancellationToken ct)

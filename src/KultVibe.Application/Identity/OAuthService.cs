@@ -64,13 +64,14 @@ public sealed class OAuthService : IOAuthService
 
     public OAuthService(IIdentityRepository repo, ISecretGenerator secrets, IAuthService auth, IEnumerable<IOAuthProviderClient> clients,
         IOptions<AccountFeatures> features, IOptions<OAuthOptions> options, TimeProvider time, ILogger<OAuthService> logger,
-        KultVibe.Application.Admin.IAccountLifecycle lifecycle)
+        KultVibe.Application.Admin.IAccountLifecycle lifecycle, IFieldProtector fields)
     {
-        _lifecycle = lifecycle;
+        _lifecycle = lifecycle; _fields = fields;
         _repo = repo; _secrets = secrets; _auth = auth; _clients = clients;
         _features = features.Value; _options = options.Value; _time = time; _logger = logger;
     }
 
+    private readonly IFieldProtector _fields;
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
     public bool IsEnabled(string provider) => TryResolve(provider, out _, out _, out _);
@@ -148,9 +149,16 @@ public sealed class OAuthService : IOAuthService
 
     private async Task<User?> ResolveUserAsync(ExternalProvider kind, ExternalIdentity identity, CancellationToken ct)
     {
-        var link = await _repo.FindExternalLoginAsync(kind, identity.ProviderUserId, ct);
+        // Provider ids are stored encrypted and looked up by blind index (E1); legacy rows are upgraded here.
+        var key = _fields.OAuthKey(kind, identity.ProviderUserId);
+        var link = await _repo.FindExternalLoginAsync(kind, key, identity.ProviderUserId, ct);
         if (link is not null)
         {
+            if (link.ProviderUserIdEncrypted is null)
+            {
+                link.ProviderUserIdEncrypted = _fields.Protect(ProtectedFields.OAuthId, identity.ProviderUserId);
+                link.ProviderUserId = key;
+            }
             var linked = await _repo.FindUserByIdAsync(link.UserId, ct);
             return linked is { DeletedAt: null } ? linked : null;
         }
@@ -169,7 +177,11 @@ public sealed class OAuthService : IOAuthService
         {
             user.EmailVerifiedAt ??= Now;
         }
-        _repo.AddExternalLogin(new ExternalLogin { UserId = user.Id, Provider = kind, ProviderUserId = identity.ProviderUserId, Email = email });
+        _repo.AddExternalLogin(new ExternalLogin
+        {
+            UserId = user.Id, Provider = kind, ProviderUserId = key, Email = email,
+            ProviderUserIdEncrypted = _fields.Protect(ProtectedFields.OAuthId, identity.ProviderUserId),
+        });
         return user;
     }
 

@@ -1,3 +1,4 @@
+using KultVibe.Application.Identity;
 using KultVibe.Application.Common;
 using KultVibe.Application.Compete;
 using KultVibe.Application.Profiles;
@@ -194,9 +195,11 @@ public sealed class TournamentService : ITournamentService
     private readonly IMatchService _matches;
     private readonly TimeProvider _time;
 
-    public TournamentService(ApplicationDbContext db, IAuditTrail audit, INotificationService notifications, IAchievementService achievements, IMatchService matches, TimeProvider time)
+    private readonly IFieldProtector _fields;
+
+    public TournamentService(ApplicationDbContext db, IAuditTrail audit, INotificationService notifications, IAchievementService achievements, IMatchService matches, TimeProvider time, IFieldProtector fields)
     {
-        _db = db; _audit = audit; _notifications = notifications; _achievements = achievements; _matches = matches; _time = time;
+        _db = db; _audit = audit; _notifications = notifications; _achievements = achievements; _matches = matches; _time = time; _fields = fields;
     }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -330,13 +333,13 @@ public sealed class TournamentService : ITournamentService
     {
         var t = await _db.Tournaments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Tournament not found");
         var rows = await _db.TournamentRegistrations.AsNoTracking().Where(r => r.TournamentId == id)
-            .Join(_db.Users.AsNoTracking().IgnoreAutoIncludes(), r => r.UserId, u => u.Id, (r, u) => new { u.Handle, u.Email, u.Phone, u.PhoneVerifiedAt, u.City, r.CreatedAt })
+            .Join(_db.Users.AsNoTracking().IgnoreAutoIncludes(), r => r.UserId, u => u.Id, (r, u) => new { u.Handle, u.Email, u.Phone, u.PhoneEncrypted, u.PhoneVerifiedAt, u.City, r.CreatedAt })
             .OrderBy(x => x.CreatedAt).ToListAsync(ct);
         var csv = new System.Text.StringBuilder("handle,email,phone,city,registered_at_utc\r\n");
         foreach (var r in rows)
             csv.Append(string.Join(",", new[]
             {
-                Csv(r.Handle), Csv(r.Email), Csv(r.PhoneVerifiedAt is null ? null : r.Phone), Csv(r.City),
+                Csv(r.Handle), Csv(r.Email), Csv(r.PhoneVerifiedAt is null ? null : _fields.Unprotect(ProtectedFields.Phone, r.PhoneEncrypted) ?? r.Phone), Csv(r.City),
                 Csv(r.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)),
             })).Append("\r\n");
         _audit.Record(actor.UserId, "tournament.export", "Tournament", t.Id.ToString(), new { rows = rows.Count }, actor.Ip);

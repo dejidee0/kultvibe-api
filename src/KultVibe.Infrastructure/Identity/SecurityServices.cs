@@ -187,11 +187,15 @@ public sealed class DataProtectionFieldProtector : IFieldProtector
 {
     private readonly Microsoft.AspNetCore.DataProtection.IDataProtectionProvider _provider;
     private readonly ILogger<DataProtectionFieldProtector> _logger;
+    private readonly BlindIndexKey _index;
 
-    public DataProtectionFieldProtector(Microsoft.AspNetCore.DataProtection.IDataProtectionProvider provider, ILogger<DataProtectionFieldProtector> logger)
+    public DataProtectionFieldProtector(Microsoft.AspNetCore.DataProtection.IDataProtectionProvider provider, BlindIndexKey index, ILogger<DataProtectionFieldProtector> logger)
     {
-        _provider = provider; _logger = logger;
+        _provider = provider; _index = index; _logger = logger;
     }
+
+    public string BlindIndex(string purpose, string value)
+        => Convert.ToHexString(HMACSHA256.HashData(_index.Key, Encoding.UTF8.GetBytes($"{purpose}|{value}")));
 
     private Microsoft.AspNetCore.DataProtection.IDataProtector For(string purpose) => _provider.CreateProtector("KultVibe.Fields", new[] { purpose });
 

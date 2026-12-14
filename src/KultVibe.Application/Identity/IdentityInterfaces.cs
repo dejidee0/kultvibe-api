@@ -10,7 +10,8 @@ public interface IIdentityRepository
     Task<bool> HandleTakenAsync(string handleNormalized, Guid? exceptUserId, CancellationToken ct = default);
     Task<bool> AnyAdminAsync(CancellationToken ct = default);
     /// <summary>Whether another live account already verified this number.</summary>
-    Task<bool> PhoneTakenAsync(string phone234, Guid exceptUserId, CancellationToken ct = default);
+    /// <param name="phoneIndex">Blind index of the number; rows from before encryption are matched on the plain value.</param>
+    Task<bool> PhoneTakenAsync(string phone234, string phoneIndex, Guid exceptUserId, CancellationToken ct = default);
     void AddUser(User user);
 
     void AddOtp(OtpCode code);
@@ -23,7 +24,8 @@ public interface IIdentityRepository
     Task RevokeFamilyAsync(Guid familyId, string reason, DateTime now, CancellationToken ct = default);
     Task RevokeAllForUserAsync(Guid userId, string reason, DateTime now, CancellationToken ct = default);
 
-    Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider provider, string providerUserId, CancellationToken ct = default);
+    /// <param name="providerKey">Blind index of the provider id (see ProtectedFields.OAuthKey); legacy rows match the raw id.</param>
+    Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider provider, string providerKey, string rawProviderUserId, CancellationToken ct = default);
     void AddExternalLogin(ExternalLogin login);
 
     void AddOAuthFlow(OAuthFlow flow);
@@ -102,6 +104,8 @@ public interface IFieldProtector
     string Protect(string purpose, string plaintext);
     /// <summary>Null for null input or data that cannot be decrypted (wrong key ring); never throws.</summary>
     string? Unprotect(string purpose, string? ciphertext);
+    /// <summary>Deterministic keyed hash (HMAC-SHA256, 64 hex characters) for equality lookups on encrypted values.</summary>
+    string BlindIndex(string purpose, string value);
 }
 
 /// <summary>In-process sliding counters for per-email throttles that must behave the same for unknown emails.</summary>

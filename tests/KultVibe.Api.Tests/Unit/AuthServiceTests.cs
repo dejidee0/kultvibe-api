@@ -235,8 +235,8 @@ internal sealed class InMemoryIdentityRepository : IIdentityRepository
     public Task<User?> FindUserByIdAsync(Guid id, CancellationToken ct = default) => Task.FromResult(Users.FirstOrDefault(u => u.Id == id));
     public Task<bool> HandleTakenAsync(string h, Guid? except, CancellationToken ct = default) => Task.FromResult(Users.Any(u => u.HandleNormalized == h && u.Id != except));
     public Task<bool> AnyAdminAsync(CancellationToken ct = default) => Task.FromResult(Users.Any(u => u.HasRole(Role.Admin)));
-    public Task<bool> PhoneTakenAsync(string phone234, Guid exceptUserId, CancellationToken ct = default)
-        => Task.FromResult(Users.Any(u => u.Phone == phone234 && u.Id != exceptUserId && u.DeletedAt == null));
+    public Task<bool> PhoneTakenAsync(string phone234, string phoneIndex, Guid exceptUserId, CancellationToken ct = default)
+        => Task.FromResult(Users.Any(u => (u.PhoneHash == phoneIndex || u.Phone == phone234) && u.Id != exceptUserId && u.DeletedAt == null));
     public void AddUser(User user) => Users.Add(user);
     public void AddOtp(OtpCode code) => Otps.Add(code);
     public Task<OtpCode?> FindLatestOtpAsync(Guid userId, OtpPurpose p, CancellationToken ct = default)
@@ -258,7 +258,7 @@ internal sealed class InMemoryIdentityRepository : IIdentityRepository
         foreach (var t in Tokens.Where(t => t.UserId == userId && t.RevokedAt == null)) { t.RevokedAt = now; t.RevokedReason = reason; }
         return Task.CompletedTask;
     }
-    public Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider p, string id, CancellationToken ct = default) => Task.FromResult(Logins.FirstOrDefault(l => l.Provider == p && l.ProviderUserId == id));
+    public Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider p, string key, string id, CancellationToken ct = default) => Task.FromResult(Logins.FirstOrDefault(l => l.Provider == p && (l.ProviderUserId == key || l.ProviderUserId == id)));
     public void AddExternalLogin(ExternalLogin login) => Logins.Add(login);
     public void AddOAuthFlow(OAuthFlow flow) => Flows.Add(flow);
     public Task<OAuthFlow?> FindOAuthFlowByStateAsync(string h, CancellationToken ct = default) => Task.FromResult(Flows.FirstOrDefault(f => f.StateHash == h));
