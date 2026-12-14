@@ -1,0 +1,4 @@
+# Prompt 5 (D1). Default gitleaks rules. The full history scanned clean without any allow-list, so there is
+# none: if a finding is a deliberate fake, add an inline "gitleaks:allow" comment on that line after review.
+[extend]
+useDefault = true
