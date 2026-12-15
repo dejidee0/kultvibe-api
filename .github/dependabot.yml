@@ -6,6 +6,9 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # Wait a week before proposing a newly published version (malicious or broken releases are usually pulled by then).
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     target-branch: dev
     groups:
@@ -26,6 +29,9 @@ updates:
     schedule:
       interval: weekly
       day: monday
+    # Wait a week before proposing a newly published version (malicious or broken releases are usually pulled by then).
+    cooldown:
+      default-days: 7
     target-branch: dev
     groups:
       actions:
