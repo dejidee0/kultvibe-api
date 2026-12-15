@@ -28,6 +28,8 @@ builder.AddIdentityModule();
 builder.AddPhase2Module();
 builder.AddGlobalRateLimits();
 builder.AddCloudflareOriginLock();
+// F1: Sentry error reporting, only when Sentry:Dsn is configured (scrubbed, no PII).
+builder.AddSentryMonitoring();
 // JSON bodies are small (uploads go straight to Cloudinary): cap every request body at 1 MB (C4).
 const long MaxRequestBodyBytes = 1_048_576;
 builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader = false; o.Limits.MaxRequestBodySize = MaxRequestBodyBytes; });
