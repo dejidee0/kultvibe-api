@@ -143,6 +143,9 @@ builder.Services.AddSwaggerGen(c =>
     });
 });
 
+// E3: every log provider writes through the scrubber (no tokens, passwords, OTPs, full emails or phones).
+builder.Services.AddLogScrubbing();
+
 var app = builder.Build();
 
 // Fail before touching the database if accounts are open without a signing secret.
