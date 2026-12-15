@@ -147,6 +147,7 @@ builder.Services.AddSwaggerGen(c =>
 
 // E3: every log provider writes through the scrubber (no tokens, passwords, OTPs, full emails or phones).
 builder.Services.AddLogScrubbing();
+builder.Services.AddSingleton<SecuritySpikeMonitor>();
 
 var app = builder.Build();
 
@@ -196,6 +197,8 @@ using (var scope = app.Services.CreateScope())
 // ---- Middleware pipeline ----
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();
+// F2: outside the exception handler so it sees the final status of every response.
+app.UseMiddleware<SecuritySpikeMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // ACME challenge files must be reachable without HTTPS redirects or authentication.

@@ -373,11 +373,15 @@ public class WebhooksController : ControllerBase
     [RequestSizeLimit(64 * 1024)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> Termii([FromServices] ITermiiWebhookHandler handler, CancellationToken ct)
+    public async Task<IActionResult> Termii([FromServices] ITermiiWebhookHandler handler, [FromServices] ISecurityAlerts alerts, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
         await Request.Body.CopyToAsync(buffer, ct);
         var outcome = await handler.HandleAsync(buffer.ToArray(), Request.Headers["X-Termii-Signature"].FirstOrDefault(), ct);
+        if (outcome == WebhookOutcome.Unauthorized)
+            await alerts.RaiseAsync(ISecurityAlerts.WebhookSignature, "Webhook signature failure (Termii)",
+                $"A Termii delivery webhook with a missing or wrong signature was rejected at {DateTime.UtcNow:u} from {HttpContext.Connection.RemoteIpAddress}. Check Termii:WebhookSecret if this repeats.",
+                "termii", ct);
         return outcome switch
         {
             WebhookOutcome.Unauthorized => StatusCode(StatusCodes.Status401Unauthorized, ApiResponse.FailureResponse("Invalid signature")),

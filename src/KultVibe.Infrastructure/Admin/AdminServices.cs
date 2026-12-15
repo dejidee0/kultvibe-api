@@ -18,10 +18,17 @@ public sealed class AdminService : IAdminService
     private readonly IAuditTrail _audit;
     private readonly TimeProvider _time;
 
-    public AdminService(ApplicationDbContext db, IAuditTrail audit, TimeProvider time)
+    private readonly ISecurityAlerts? _alerts;
+
+    public AdminService(ApplicationDbContext db, IAuditTrail audit, TimeProvider time, ISecurityAlerts? alerts = null)
     {
-        _db = db; _audit = audit; _time = time;
+        _db = db; _audit = audit; _time = time; _alerts = alerts;
     }
+
+    private Task AlertRoleChangeAsync(User user, string verb, Role role, AdminActor actor, CancellationToken ct)
+        => _alerts?.RaiseAsync(ISecurityAlerts.RoleChange, $"Role {verb}: {role}",
+               $"{role} was {verb} for @{user.Handle ?? user.Id.ToString()} by admin {actor.UserId} from {actor.Ip ?? "an unknown address"} at {Now:u}.",
+               $"{user.Id}:{role}:{verb}", ct) ?? Task.CompletedTask;
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
 
@@ -47,6 +54,7 @@ public sealed class AdminService : IAdminService
         user.Roles.Add(new UserRole { UserId = user.Id, Role = role, GrantedAt = Now });
         _audit.Record(actor.UserId, "user.role.grant", "User", user.Id.ToString(), new { role = role.ToString() }, actor.Ip);
         await _db.SaveChangesAsync(ct);
+        await AlertRoleChangeAsync(user, "granted", role, actor, ct);
         return ToDto(user);
     }
 
@@ -63,6 +71,7 @@ public sealed class AdminService : IAdminService
         user.Roles.Remove(existing);
         _audit.Record(actor.UserId, "user.role.revoke", "User", user.Id.ToString(), new { role = parsed.ToString() }, actor.Ip);
         await _db.SaveChangesAsync(ct);
+        await AlertRoleChangeAsync(user, "removed", parsed, actor, ct);
         return ToDto(user);
     }
 

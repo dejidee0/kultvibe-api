@@ -77,6 +77,7 @@ public sealed class AuthService : IAuthService
     private readonly ISessionCutoff? _cutoff;
     private readonly ILoginLockout? _lockout;
     private readonly KultVibe.Application.Common.INotificationEmailSender? _ownerAlerts;
+    private readonly KultVibe.Application.Common.ISecurityAlerts? _securityAlerts;
     private readonly IFieldProtector? _fields;
 
     /// <summary>UserDto with the phone decrypted for its masked form.</summary>
@@ -89,8 +90,10 @@ public sealed class AuthService : IAuthService
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
         IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null, ISessionCutoff? cutoff = null,
-        ILoginLockout? lockout = null, KultVibe.Application.Common.INotificationEmailSender? ownerAlerts = null, IFieldProtector? fields = null)
+        ILoginLockout? lockout = null, KultVibe.Application.Common.INotificationEmailSender? ownerAlerts = null, IFieldProtector? fields = null,
+        KultVibe.Application.Common.ISecurityAlerts? securityAlerts = null)
     {
+        _securityAlerts = securityAlerts;
         _cutoff = cutoff; _lockout = lockout; _ownerAlerts = ownerAlerts; _fields = fields;
         _lifecycle = lifecycle;
         _access = access;
@@ -445,6 +448,12 @@ public sealed class AuthService : IAuthService
             await _repo.SaveChangesAsync(ct);
             throw new UnauthorizedException(SessionExpiredMessage);
         }
+
+        // F2: every new admin sign-in (not a refresh) is emailed to all admins, once per admin and IP per hour.
+        if (rotateFrom is null && _securityAlerts is not null && user.HasRole(Role.Admin))
+            await _securityAlerts.RaiseAsync(KultVibe.Application.Common.ISecurityAlerts.AdminSignIn, "New admin sign-in",
+                $"Admin @{user.Handle ?? user.Id.ToString()} signed in at {now:u} from {ip ?? "an unknown address"}. If this was not them, sign out all devices and change the password.",
+                $"{user.Id}:{ip}", ct);
 
         var (access, expires) = _tokens.Issue(user, mfaVerifiedAt);
         return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = Dto(user) }, plain, token.ExpiresAt);
