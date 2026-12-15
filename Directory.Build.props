@@ -1,0 +1,7 @@
+<Project>
+  <!-- Prompt 5 (D4): every project keeps a packages.lock.json; CI restores with locked mode so the
+       exact dependency graph that was tested is the one that ships. -->
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

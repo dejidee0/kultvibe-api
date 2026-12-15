@@ -31,6 +31,8 @@ public class AuthController : ControllerBase
 
     /// <summary>Create an account and email a 6-digit code. Same reply whether or not the email is already registered.</summary>
     [HttpPost("register")]
+    [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthRegister)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -44,6 +46,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Verify the email with the 6-digit code; signs the user in.</summary>
     [HttpPost("verify-otp")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthOtp)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -53,17 +56,21 @@ public class AuthController : ControllerBase
 
     /// <summary>Send a new verification code (one per minute per email).</summary>
     [HttpPost("resend-otp")]
+    [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthOtp)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> ResendOtp([FromBody] ResendOtpRequest request, CancellationToken ct)
     {
-        var result = await _auth.ResendVerificationAsync(request, ct);
+        var result = await _auth.ResendVerificationAsync(request, Ip, ct);
         return StatusCode(StatusCodes.Status202Accepted, ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
     }
 
     /// <summary>Sign in. Wrong email and wrong password get the same 401.</summary>
     [HttpPost("login")]
+    [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthLogin)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
@@ -74,6 +81,7 @@ public class AuthController : ControllerBase
 
     /// <summary>Rotate the refresh cookie and return a new access token. Needs the X-KV-Client header.</summary>
     [HttpPost("refresh")]
+    [AllowAnonymous]
     [RequiresClientHeader]
     [EnableRateLimiting(RateLimitPolicies.AuthSession)]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
@@ -93,6 +101,7 @@ public class AuthController : ControllerBase
 
     /// <summary>End this session family and clear the cookie. Needs the X-KV-Client header.</summary>
     [HttpPost("logout")]
+    [AllowAnonymous]
     [RequiresClientHeader]
     [EnableRateLimiting(RateLimitPolicies.AuthSession)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
@@ -103,18 +112,34 @@ public class AuthController : ControllerBase
         return Ok(ApiResponse.SuccessResponse("Signed out"));
     }
 
+    /// <summary>Sign out of every device: all refresh tokens and every access token issued so far stop working.</summary>
+    [HttpPost("sessions/revoke-all")]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
+    [RequiresClientHeader]
+    [EnableRateLimiting(RateLimitPolicies.AuthSession)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SignOutEverywhere(CancellationToken ct)
+    {
+        await _auth.SignOutEverywhereAsync(User.GetUserId(), ct);
+        RefreshCookie.Clear(Response, _cookie);
+        return Ok(ApiResponse.SuccessResponse("Signed out on every device"));
+    }
+
     /// <summary>Email a reset code. Same reply whether or not the email has an account.</summary>
     [HttpPost("forgot-password")]
+    [AllowAnonymous]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request, CancellationToken ct)
     {
-        var result = await _auth.ForgotPasswordAsync(request, ct);
+        var result = await _auth.ForgotPasswordAsync(request, Ip, ct);
         return StatusCode(StatusCodes.Status202Accepted, ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
     }
 
     /// <summary>Set a new password with the reset code. Signs out every session.</summary>
     [HttpPost("reset-password")]
+    [AllowAnonymous]
     [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -127,7 +152,7 @@ public class AuthController : ControllerBase
 
     /// <summary>The signed-in user.</summary>
     [HttpGet("me")]
-    [Authorize]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
     [ProducesResponseType(typeof(ApiResponse<UserDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Me(CancellationToken ct)
@@ -144,7 +169,7 @@ public class AuthController : ControllerBase
 [ApiController]
 [Route("api/users")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class UsersController : ControllerBase
 {
     private readonly IAuthService _auth;
@@ -157,12 +182,25 @@ public class UsersController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdateMe([FromBody] UpdateProfileRequest request, CancellationToken ct)
         => Ok(ApiResponse<UserDto>.SuccessResponse(await _auth.UpdateProfileAsync(User.GetUserId(), request, ct), "Profile saved"));
+
+    /// <summary>Change password (needs the current one). Signs out every session, this one included.</summary>
+    [HttpPost("me/password")]
+    [EnableRateLimiting(RateLimitPolicies.AuthPassword)]
+    [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request, [FromServices] IOptions<RefreshCookieOptions> cookie, CancellationToken ct)
+    {
+        var result = await _auth.ChangePasswordAsync(User.GetUserId(), request, ct);
+        RefreshCookie.Clear(Response, cookie.Value);
+        return Ok(ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
+    }
 }
 
 /// <summary>Google and Discord sign-in. Off until Features:OAuthGoogle / Features:OAuthDiscord and client IDs are set.</summary>
 [ApiController]
 [Route("api/auth/oauth")]
 [RequiresAccountsOpen(AccountsMode.Open)]
+[AllowAnonymous]
 public class OAuthController : ControllerBase
 {
     private readonly IOAuthService _oauth;

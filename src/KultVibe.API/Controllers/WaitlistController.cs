@@ -2,6 +2,7 @@ using KultVibe.Application.DTOs.Waitlist;
 using KultVibe.Application.Interfaces;
 using KultVibe.Shared.Constants;
 using KultVibe.Shared.Wrappers;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -9,6 +10,7 @@ namespace KultVibe.API.Controllers;
 
 [ApiController]
 [Route("api/waitlist")]
+[AllowAnonymous]
 public class WaitlistController : ControllerBase
 {
     private readonly IWaitlistService _waitlistService;
@@ -20,6 +22,7 @@ public class WaitlistController : ControllerBase
 
     /// <summary>Save a waitlist signup and send the confirmation email via Brevo.</summary>
     [HttpPost]
+    [KultVibe.API.Auth.RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.WaitlistSignup)]
     [ProducesResponseType(typeof(ApiResponse<WaitlistSignupResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
@@ -33,6 +36,7 @@ public class WaitlistController : ControllerBase
 
     /// <summary>Total signup count. Public - used for homepage social proof stats bar.</summary>
     [HttpGet("count")]
+    [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<WaitlistCountResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetCount(CancellationToken ct)
     {

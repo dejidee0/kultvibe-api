@@ -48,6 +48,13 @@ public static class DependencyInjection
         services.AddSingleton<ISecretGenerator, SecretGenerator>();
         services.AddSingleton<IAttemptThrottle, InMemoryAttemptThrottle>();
         services.AddScoped<IIdentityRepository, IdentityRepository>();
+        services.AddSingleton<IFieldProtector, DataProtectionFieldProtector>();
+        services.AddScoped<IMfaService, MfaService>();
+        services.AddScoped<ISessionCutoff, SessionCutoff>();
+        services.Configure<LockoutOptions>(configuration.GetSection(LockoutOptions.SectionName));
+        services.AddSingleton<ILoginLockout, InMemoryLoginLockout>();
+        services.Configure<TurnstileOptions>(configuration.GetSection(TurnstileOptions.SectionName));
+        services.AddHttpClient<ITurnstileVerifier, CloudflareTurnstileVerifier>(c => c.Timeout = TimeSpan.FromSeconds(10));
         services.AddHttpClient<IAuthEmailSender, BrevoAuthEmailSender>();
         services.AddHttpClient<GoogleOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<DiscordOAuthClient>(c => c.Timeout = TimeSpan.FromSeconds(15));
@@ -76,6 +83,10 @@ public static class DependencyInjection
         services.AddHttpClient<ISponsorLogoService, CloudinarySponsorLogoService>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddScoped<IAdminService, AdminService>();
         services.AddScoped<IAiBudgetGuard, AiBudgetGuard>();
+        services.AddScoped<KultVibe.Infrastructure.Admin.SecuritySettingsService>();
+        services.AddScoped<KultVibe.Application.Admin.ISecuritySettings>(sp => sp.GetRequiredService<KultVibe.Infrastructure.Admin.SecuritySettingsService>());
+        services.AddScoped<KultVibe.Application.Admin.ISmsBudget, KultVibe.Infrastructure.Admin.SmsBudget>();
+        services.AddSingleton<ISecurityAlerts, KultVibe.Infrastructure.Admin.SecurityAlerts>();
 
         // SMS (Termii). Without an API key, base URL and sender ID nothing is ever sent.
         services.Configure<TermiiOptions>(configuration.GetSection(TermiiOptions.SectionName));

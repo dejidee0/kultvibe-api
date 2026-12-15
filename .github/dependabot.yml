@@ -1,0 +1,38 @@
+# Prompt 5 (D3): weekly, grouped updates. Security updates still arrive as soon as they are published.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    # Wait a week before proposing a newly published version (malicious or broken releases are usually pulled by then).
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    target-branch: dev
+    groups:
+      microsoft:
+        patterns: ["Microsoft.*", "System.*"]
+      everything-else:
+        patterns: ["*"]
+        exclude-patterns: ["Microsoft.*", "System.*"]
+    ignore:
+      # Stay on .NET 8 (LTS) until a planned upgrade.
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    # Wait a week before proposing a newly published version (malicious or broken releases are usually pulled by then).
+    cooldown:
+      default-days: 7
+    target-branch: dev
+    groups:
+      actions:
+        patterns: ["*"]

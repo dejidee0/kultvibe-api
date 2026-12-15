@@ -58,6 +58,8 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("Swagger:Enabled", "false");
         builder.UseSetting("Features:AccountsOpen", "true");
         builder.UseSetting("Jwt:Secret", TestJwtSecret);
+        // Key ring outside the source tree, one folder per factory.
+        builder.UseSetting("DataProtection:KeysPath", Path.Combine(Path.GetTempPath(), "kultvibe-tests-keys", DatabaseName));
         // Reminders are exercised directly by a test, not by the background timer.
         builder.UseSetting("Jobs:TournamentReminders", "false");
         foreach (var (key, value) in Settings) builder.UseSetting(key, value);

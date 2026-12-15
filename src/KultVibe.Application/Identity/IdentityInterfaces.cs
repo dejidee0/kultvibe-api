@@ -10,7 +10,8 @@ public interface IIdentityRepository
     Task<bool> HandleTakenAsync(string handleNormalized, Guid? exceptUserId, CancellationToken ct = default);
     Task<bool> AnyAdminAsync(CancellationToken ct = default);
     /// <summary>Whether another live account already verified this number.</summary>
-    Task<bool> PhoneTakenAsync(string phone234, Guid exceptUserId, CancellationToken ct = default);
+    /// <param name="phoneIndex">Blind index of the number; rows from before encryption are matched on the plain value.</param>
+    Task<bool> PhoneTakenAsync(string phone234, string phoneIndex, Guid exceptUserId, CancellationToken ct = default);
     void AddUser(User user);
 
     void AddOtp(OtpCode code);
@@ -23,12 +24,20 @@ public interface IIdentityRepository
     Task RevokeFamilyAsync(Guid familyId, string reason, DateTime now, CancellationToken ct = default);
     Task RevokeAllForUserAsync(Guid userId, string reason, DateTime now, CancellationToken ct = default);
 
-    Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider provider, string providerUserId, CancellationToken ct = default);
+    /// <param name="providerKey">Blind index of the provider id (see ProtectedFields.OAuthKey); legacy rows match the raw id.</param>
+    Task<ExternalLogin?> FindExternalLoginAsync(ExternalProvider provider, string providerKey, string rawProviderUserId, CancellationToken ct = default);
     void AddExternalLogin(ExternalLogin login);
 
     void AddOAuthFlow(OAuthFlow flow);
     Task<OAuthFlow?> FindOAuthFlowByStateAsync(string stateHash, CancellationToken ct = default);
     Task<OAuthFlow?> FindOAuthFlowByExchangeCodeAsync(string exchangeCodeHash, CancellationToken ct = default);
+
+    Task<UserMfa?> FindMfaAsync(Guid userId, CancellationToken ct = default);
+    void AddMfa(UserMfa mfa);
+    Task<int> CountUnusedRecoveryCodesAsync(Guid userId, CancellationToken ct = default);
+    Task<MfaRecoveryCode?> FindUnusedRecoveryCodeAsync(Guid userId, string codeHash, CancellationToken ct = default);
+    Task DeleteRecoveryCodesAsync(Guid userId, CancellationToken ct = default);
+    void AddRecoveryCode(MfaRecoveryCode code);
 
     /// <summary>Saves; a unique-index race on email or handle surfaces as ConflictException.</summary>
     Task SaveChangesAsync(CancellationToken ct = default);
@@ -45,7 +54,8 @@ public interface IPasswordService
 
 public interface IAccessTokenIssuer
 {
-    (string Token, DateTime ExpiresAt) Issue(User user);
+    /// <param name="mfaVerifiedAt">When the session last passed MFA; becomes the "mfa_at" claim.</param>
+    (string Token, DateTime ExpiresAt) Issue(User user, DateTime? mfaVerifiedAt = null);
 }
 
 /// <summary>Random secrets and the hashes stored in place of them.</summary>
@@ -59,7 +69,43 @@ public interface ISecretGenerator
     string HashOtp(string code, Guid userId, OtpPurpose purpose);
     /// <summary>SHA-256 of a high-entropy token (refresh tokens, OAuth state, exchange codes).</summary>
     string HashToken(string token);
+    /// <summary>Keyed hash (HMAC-SHA256) of a short secret such as an MFA recovery code, bound to a scope.</summary>
+    string HashKeyed(string scope, string value);
     bool FixedTimeEquals(string a, string b);
+}
+
+/// <summary>
+/// The per-user cut-off for access tokens (Users.TokensValidAfter), cached briefly so the JWT check
+/// does not hit the database on every request. Invalidate after changing it.
+/// </summary>
+public interface ISessionCutoff
+{
+    Task<DateTime?> GetAsync(Guid userId, CancellationToken ct = default);
+    void Invalidate(Guid userId);
+}
+
+/// <summary>
+/// Sign-in lockout (Prompt 5): after 5 failures an account (and separately an IP) must wait, doubling from
+/// 30 seconds up to 15 minutes. Failures are forgotten 15 minutes after the last one. Keyed by the typed
+/// email, so unknown emails behave exactly like real ones.
+/// </summary>
+public interface ILoginLockout
+{
+    /// <summary>How long the caller must still wait, or null.</summary>
+    TimeSpan? RetryAfter(string email, string? ip);
+    /// <summary>Counts a failure; returns the account's consecutive failure count.</summary>
+    int RecordFailure(string email, string? ip);
+    void RecordSuccess(string email);
+}
+
+/// <summary>Encrypts sensitive fields at rest (ASP.NET Core Data Protection). Each purpose has its own key.</summary>
+public interface IFieldProtector
+{
+    string Protect(string purpose, string plaintext);
+    /// <summary>Null for null input or data that cannot be decrypted (wrong key ring); never throws.</summary>
+    string? Unprotect(string purpose, string? ciphertext);
+    /// <summary>Deterministic keyed hash (HMAC-SHA256, 64 hex characters) for equality lookups on encrypted values.</summary>
+    string BlindIndex(string purpose, string value);
 }
 
 /// <summary>In-process sliding counters for per-email throttles that must behave the same for unknown emails.</summary>
@@ -139,6 +185,8 @@ public sealed class PublicConfigDto
     public bool PhoneVerification { get; init; }
     public bool OAuthGoogle { get; init; }
     public bool OAuthDiscord { get; init; }
+    /// <summary>Forms must send a Cloudflare Turnstile token (X-Turnstile-Token header).</summary>
+    public bool Turnstile { get; init; }
 }
 
 /// <summary>Who may use accounts right now (Closed / Preview allow-list / Open).</summary>

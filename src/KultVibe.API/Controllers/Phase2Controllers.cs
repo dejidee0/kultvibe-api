@@ -29,7 +29,7 @@ internal static class ControllerHelpers
 [ApiController]
 [Route("api/users/me")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class MeController : ControllerBase
 {
     private Guid Me => User.GetUserId();
@@ -102,13 +102,14 @@ public class MeController : ControllerBase
 
     /// <summary>Send a 6-digit code by SMS. 404 while Features:PhoneVerification is off.</summary>
     [HttpPost("phone")]
+    [RequiresTurnstile]
     [EnableRateLimiting(RateLimitPolicies.PhoneOtp)]
     [ProducesResponseType(typeof(ApiResponse<GenericAuthMessage>), StatusCodes.Status202Accepted)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status429TooManyRequests)]
     public async Task<IActionResult> StartPhone([FromBody] StartPhoneVerificationRequest request, [FromServices] IPhoneVerificationService phone, CancellationToken ct)
     {
-        var result = await phone.StartAsync(Me, request, ct);
+        var result = await phone.StartAsync(Me, request, HttpContext.Connection.RemoteIpAddress?.ToString(), ct);
         return StatusCode(StatusCodes.Status202Accepted, ApiResponse<GenericAuthMessage>.SuccessResponse(result, result.Message));
     }
 
@@ -147,7 +148,7 @@ public class MeController : ControllerBase
 [ApiController]
 [Route("api/notifications")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class NotificationsController : ControllerBase
 {
     private readonly INotificationService _notifications;
@@ -202,7 +203,7 @@ public class NotificationsController : ControllerBase
 [ApiController]
 [Route("api/teams")]
 [RequiresAccountsOpen]
-[Authorize]
+[Authorize(Policy = AuthPolicies.SignedIn)]
 public class TeamsController : ControllerBase
 {
     private readonly ITeamService _teams;
@@ -220,7 +221,7 @@ public class TeamsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<TeamDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Get(Guid id, CancellationToken ct)
-        => Ok(ApiResponse<TeamDto>.SuccessResponse(await _teams.GetAsync(id, ct)));
+        => Ok(ApiResponse<TeamDto>.SuccessResponse(await _teams.GetAsync(id, User.OptionalUserId(), ct)));
 
     /// <summary>Captain only: invite a player by handle.</summary>
     [HttpPost("{id:guid}/invites")]
@@ -257,6 +258,7 @@ public class TournamentsController : ControllerBase
     private readonly ITournamentService _tournaments;
     public TournamentsController(ITournamentService tournaments) => _tournaments = tournaments;
 
+    [AllowAnonymous]
     [HttpGet]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<TournamentListItemDto>>), StatusCodes.Status200OK)]
@@ -264,6 +266,7 @@ public class TournamentsController : ControllerBase
         => Ok(ApiResponse<PagedResult<TournamentListItemDto>>.SuccessResponse(await _tournaments.ListAsync(filter, ct)));
 
     /// <summary>The featured tournament (homepage banner) while it is open or in progress; data is null otherwise.</summary>
+    [AllowAnonymous]
     [HttpGet("featured")]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any)]
@@ -271,6 +274,7 @@ public class TournamentsController : ControllerBase
     public async Task<IActionResult> Featured(CancellationToken ct)
         => Ok(ApiResponse<TournamentListItemDto?>.SuccessResponse(await _tournaments.FeaturedAsync(ct)));
 
+    [AllowAnonymous]
     [HttpGet("{id:guid}")]
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
@@ -281,7 +285,7 @@ public class TournamentsController : ControllerBase
     /// <summary>Free registration. Closes at the deadline or when full.</summary>
     [HttpPost("{id:guid}/registration")]
     [RequiresAccountsOpen]
-    [Authorize]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
     [EnableRateLimiting(RateLimitPolicies.UserWrite)]
     [ProducesResponseType(typeof(ApiResponse<TournamentDetailDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status409Conflict)]
@@ -291,7 +295,7 @@ public class TournamentsController : ControllerBase
 
     [HttpDelete("{id:guid}/registration")]
     [RequiresAccountsOpen]
-    [Authorize]
+    [Authorize(Policy = AuthPolicies.SignedIn)]
     [EnableRateLimiting(RateLimitPolicies.UserWrite)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Withdraw(Guid id, CancellationToken ct)
@@ -303,6 +307,7 @@ public class TournamentsController : ControllerBase
 
 [ApiController]
 [Route("api/leaderboards")]
+[AllowAnonymous]
 [EnableRateLimiting(RateLimitPolicies.PublicRead)]
 public class LeaderboardsController : ControllerBase
 {
@@ -331,6 +336,7 @@ public class LeaderboardsController : ControllerBase
 
 [ApiController]
 [Route("api/players")]
+[AllowAnonymous]
 [EnableRateLimiting(RateLimitPolicies.PublicRead)]
 public class PlayersController : ControllerBase
 {
@@ -344,6 +350,7 @@ public class PlayersController : ControllerBase
 
 [ApiController]
 [Route("api/search")]
+[AllowAnonymous]
 public class SearchController : ControllerBase
 {
     /// <summary>Players, creators and tournaments. type = all | players | creators | tournaments.</summary>
@@ -366,11 +373,15 @@ public class WebhooksController : ControllerBase
     [RequestSizeLimit(64 * 1024)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status401Unauthorized)]
-    public async Task<IActionResult> Termii([FromServices] ITermiiWebhookHandler handler, CancellationToken ct)
+    public async Task<IActionResult> Termii([FromServices] ITermiiWebhookHandler handler, [FromServices] ISecurityAlerts alerts, CancellationToken ct)
     {
         using var buffer = new MemoryStream();
         await Request.Body.CopyToAsync(buffer, ct);
         var outcome = await handler.HandleAsync(buffer.ToArray(), Request.Headers["X-Termii-Signature"].FirstOrDefault(), ct);
+        if (outcome == WebhookOutcome.Unauthorized)
+            await alerts.RaiseAsync(ISecurityAlerts.WebhookSignature, "Webhook signature failure (Termii)",
+                $"A Termii delivery webhook with a missing or wrong signature was rejected at {DateTime.UtcNow:u} from {HttpContext.Connection.RemoteIpAddress}. Check Termii:WebhookSecret if this repeats.",
+                "termii", ct);
         return outcome switch
         {
             WebhookOutcome.Unauthorized => StatusCode(StatusCodes.Status401Unauthorized, ApiResponse.FailureResponse("Invalid signature")),
@@ -500,6 +511,18 @@ public class AdminPhase2Controller : ControllerBase
     public async Task<IActionResult> SaveAccountsSettings([FromBody] UpdateAccountsSettingsRequest request, [FromServices] IAccountsAccess access, CancellationToken ct)
         => Ok(ApiResponse<AccountsSettingsDto>.SuccessResponse(await access.UpdateSettingsAsync(request, this.Actor(), ct), "Saved"));
 
+    /// <summary>SMS daily cap and security alert thresholds. Takes effect within 30 seconds.</summary>
+    [HttpGet("settings/security")]
+    [ProducesResponseType(typeof(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> SecuritySettings([FromServices] KultVibe.Application.Admin.ISecuritySettings settings, CancellationToken ct)
+        => Ok(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>.SuccessResponse(await settings.GetAsync(ct)));
+
+    [HttpPut("settings/security")]
+    [ProducesResponseType(typeof(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> SaveSecuritySettings([FromBody] KultVibe.Application.Admin.UpdateSecuritySettingsRequest request, [FromServices] KultVibe.Application.Admin.ISecuritySettings settings, CancellationToken ct)
+        => Ok(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>.SuccessResponse(await settings.UpdateAsync(request, this.Actor(), ct), "Saved"));
+
     [HttpGet("audit")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<AuditLogDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Audit([FromServices] IAdminService admin, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
@@ -520,6 +543,7 @@ public class AdminPhase2Controller : ControllerBase
 /// <summary>Runtime switches for the web app. Public and cacheable: changing the accounts mode needs no Vercel redeploy.</summary>
 [ApiController]
 [Route("api/public")]
+[AllowAnonymous]
 public class PublicConfigController : ControllerBase
 {
     [HttpGet("config")]
@@ -530,10 +554,12 @@ public class PublicConfigController : ControllerBase
     {
         var mode = await access.GetModeAsync(ct);
         var f = features.Value;
+        var turnstile = HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("Features:Turnstile");
         return Ok(ApiResponse<PublicConfigDto>.SuccessResponse(new PublicConfigDto
         {
             AccountsMode = mode.ToString(),
             PhoneVerification = f.PhoneVerification,
+            Turnstile = turnstile,
             OAuthGoogle = mode == AccountsMode.Open && f.OAuthGoogle,
             OAuthDiscord = mode == AccountsMode.Open && f.OAuthDiscord,
         }));

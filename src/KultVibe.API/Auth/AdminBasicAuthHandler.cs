@@ -25,6 +25,10 @@ public class AdminBasicAuthHandler : AuthenticationHandler<AdminBasicAuthOptions
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
+        // G1 (ZAP 10105): a password in a Basic header over plain HTTP can be read on the network.
+        // Over HTTP the header is ignored and Basic is never advertised. Locally, use https://localhost:5081.
+        if (!Request.IsHttps) return Task.FromResult(AuthenticateResult.NoResult());
+
         if (!Request.Headers.TryGetValue("Authorization", out var authHeader) ||
             authHeader.ToString() is not { Length: > 0 } headerValue ||
             !headerValue.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
@@ -71,7 +75,7 @@ public class AdminBasicAuthHandler : AuthenticationHandler<AdminBasicAuthOptions
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
         if (Response.HasStarted) return Task.CompletedTask;
-        Response.Headers.WWWAuthenticate = "Basic realm=\"KultVibe Admin\"";
+        if (Request.IsHttps) Response.Headers.WWWAuthenticate = "Basic realm=\"KultVibe Admin\"";
         return base.HandleChallengeAsync(properties);
     }
 

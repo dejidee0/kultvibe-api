@@ -71,6 +71,13 @@ public sealed class UpdateProfileRequest
     public bool? MarketingConsent { get; init; }
 }
 
+/// <summary>POST /api/users/me/password. Every session, this one included, is signed out afterwards.</summary>
+public sealed class ChangePasswordRequest
+{
+    public string CurrentPassword { get; init; } = string.Empty;
+    public string NewPassword { get; init; } = string.Empty;
+}
+
 public sealed class OAuthExchangeRequest
 {
     public string Code { get; init; } = string.Empty;
@@ -108,6 +115,8 @@ public sealed class UserDto
     public string? ReferralCode { get; init; }
     public bool MarketingConsent { get; init; }
     public string? TermsVersion { get; init; }
+    /// <summary>Admins and referees: their admin/referee screens need TOTP MFA (set up on first use).</summary>
+    public bool MfaRequired { get; init; }
 }
 
 /// <summary>Body of a successful sign-in. The refresh token is never in a body: it is an HttpOnly cookie.</summary>

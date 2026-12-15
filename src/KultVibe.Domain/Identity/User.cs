@@ -43,8 +43,15 @@ public class User : BaseEntity
     public string? Region { get; set; }
     public string? MainGame { get; set; }
 
-    /// <summary>Verified phone, normalised to 234XXXXXXXXXX. Only set once the SMS code is confirmed.</summary>
+    /// <summary>
+    /// Legacy plaintext phone. Prompt 5 stops writing it: the number lives encrypted in
+    /// <see cref="PhoneEncrypted"/> and is looked up by <see cref="PhoneHash"/>. Kept (never removed) for additive migrations.
+    /// </summary>
     public string? Phone { get; set; }
+    /// <summary>Verified phone (234XXXXXXXXXX) encrypted with ASP.NET Core Data Protection.</summary>
+    public string? PhoneEncrypted { get; set; }
+    /// <summary>Keyed hash of the normalised phone: uniqueness and lookups without decrypting.</summary>
+    public string? PhoneHash { get; set; }
     public DateTime? PhoneVerifiedAt { get; set; }
 
     /// <summary>Founding Member (SRS D13 / ENG-07): waitlist emails that register and the first verified accounts.</summary>
@@ -70,6 +77,12 @@ public class User : BaseEntity
     public DateTime? OnboardedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }
 
+    /// <summary>
+    /// Access tokens issued before this moment are rejected ("Sign out all devices", password change,
+    /// account deletion). Null means no cut-off.
+    /// </summary>
+    public DateTime? TokensValidAfter { get; set; }
+
     /// <summary>Soft delete (XCT-12). Deleted users cannot sign in.</summary>
     public DateTime? DeletedAt { get; set; }
 
@@ -77,6 +90,8 @@ public class User : BaseEntity
 
     public bool IsEmailVerified => EmailVerifiedAt.HasValue;
     public bool HasRole(Role role) => Roles.Any(r => r.Role == role);
+    /// <summary>Admins and referees need TOTP MFA and get shorter sessions.</summary>
+    public bool IsPrivileged => Roles.Any(r => r.Role is Role.Admin or Role.Referee);
 }
 
 /// <summary>Capability granted on top of the user type (TDD 4: UserRoles table).</summary>

@@ -16,7 +16,7 @@ namespace KultVibe.API.Realtime;
 /// /hubs/kultvibe. A signed-in connection joins only its own group, user:{id}. Clients cannot call
 /// anything; the server pushes NotificationReceived and MatchConfirmed.
 /// </summary>
-[Authorize]
+[Authorize(Policy = KultVibe.API.Auth.AuthPolicies.SignedIn)]
 public sealed class KultVibeHub : Hub
 {
     public const string Path = "/hubs/kultvibe";
@@ -121,7 +121,8 @@ public static class RealtimeModule
             AddIpPolicy(options, RateLimitPolicies.Search, 60, TimeSpan.FromMinutes(1));
             AddIpPolicy(options, RateLimitPolicies.PhoneOtp, 10, TimeSpan.FromMinutes(15));
             AddIpPolicy(options, RateLimitPolicies.Webhook, 300, TimeSpan.FromMinutes(1));
-            AddIpPolicy(options, RateLimitPolicies.UserWrite, 120, TimeSpan.FromMinutes(15));
+            // Per signed-in user (per IP only for the rare anonymous caller).
+            options.AddPolicy(RateLimitPolicies.UserWrite, context => KultVibe.API.Auth.GlobalRateLimits.PerUserOrIp(context, 120, TimeSpan.FromMinutes(15)));
             AddIpPolicy(options, RateLimitPolicies.PublicRead, 300, TimeSpan.FromMinutes(1));
         });
         return builder;

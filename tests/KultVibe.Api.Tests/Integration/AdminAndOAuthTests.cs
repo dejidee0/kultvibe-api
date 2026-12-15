@@ -69,8 +69,14 @@ public class AdminAccessTests : IClassFixture<KultVibeApiFactory>
         }
 
         // 6. The owner signs in again (new token carries the role) and has admin access.
-        var login = await _factory.CreateHttpsClient().PostAsJsonAsync("/api/auth/login", new { email = ownerEmail, password = AuthHelpers.Password });
-        var adminToken = (await login.BodyAsync<AuthResponse>()).Data!.AccessToken;
+        var ownerClient = _factory.CreateHttpsClient();
+        var login = await ownerClient.PostAsJsonAsync("/api/auth/login", new { email = ownerEmail, password = AuthHelpers.Password });
+        var firstToken = (await login.BodyAsync<AuthResponse>()).Data!.AccessToken;
+        // Prompt 5 (A4): the bootstrapped admin must enrol in MFA before any admin screen works.
+        var beforeMfa = await client.GetWithTokenAsync("/api/admin/waitlist", firstToken);
+        Assert.Equal(HttpStatusCode.Forbidden, beforeMfa.StatusCode);
+        Assert.Contains("MfaRequired", (await beforeMfa.BodyAsync<object>()).Errors!);
+        var (adminToken, _) = await ownerClient.EnrolMfaAsync(_factory, firstToken);
         Assert.Equal(HttpStatusCode.OK, (await client.GetWithTokenAsync("/api/admin/waitlist", adminToken)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.GetWithTokenAsync("/api/admin/waitlist/summary", adminToken)).StatusCode);
 
