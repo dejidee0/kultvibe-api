@@ -1,0 +1,126 @@
+# Prompt 5 (G1). OWASP ZAP.
+#  - active-api: full active scan, ONLY against the API this job starts itself (OpenAPI import from /swagger).
+#    Brevo and Termii have no keys here, so nothing can email or text anyone.
+#  - passive-production: baseline (passive, GET-only spider, no forms) against www.kultvibe.com and api.kultvibe.com.
+#    Never an active scan against production.
+# Reports are uploaded as artifacts. A job fails on High findings only; Medium findings are listed in the job summary.
+name: zap
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+  schedule:
+    - cron: "0 5 * * 1" # Mondays 05:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zap-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # ghcr.io/zaproxy/zaproxy:stable, pinned by digest.
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+
+jobs:
+  active-api:
+    name: active scan (CI-local API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MSSQL_SA_PASSWORD: Kv-zap-${{ github.run_id }}-${{ github.run_attempt }}-Aa1!
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server@sha256:f30bcdd9ede0bc9edcea5423ce88a9aa1d67dd9ff91d0fd69b137a902b27acbb
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Kv-zap-${{ github.run_id }}-${{ github.run_attempt }}-Aa1!
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"
+          --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build
+        run: |
+          dotnet restore --locked-mode
+          dotnet build --no-restore -c Release src/KultVibe.API
+
+      - name: Start the API (throwaway keys generated for this run)
+        run: |
+          JWT="$(openssl rand -base64 48)"; echo "::add-mask::$JWT"
+          ADMIN_PW="$(openssl rand -hex 24)"; echo "::add-mask::$ADMIN_PW"
+          mkdir -p "$RUNNER_TEMP/kv-keys"
+          ASPNETCORE_ENVIRONMENT=Development \
+          ASPNETCORE_URLS=http://localhost:5080 \
+          ConnectionStrings__DefaultConnection="Server=localhost,1433;Database=KultVibeZap;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True" \
+          Jwt__Secret="$JWT" Admin__Username=zap-admin Admin__Password="$ADMIN_PW" \
+          Swagger__Enabled=true CORS__AllowedOrigins=http://localhost:3000 Features__AccountsOpen=true \
+          DataProtection__KeysPath="$RUNNER_TEMP/kv-keys" Jobs__TournamentReminders=false \
+          nohup dotnet run --no-build -c Release --no-launch-profile --project src/KultVibe.API > "$RUNNER_TEMP/api.log" 2>&1 &
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:5080/api/health >/dev/null && curl -fs http://localhost:5080/swagger/v1/swagger.json -o /dev/null && exit 0
+            sleep 3
+          done
+          echo "API did not start"; tail -50 "$RUNNER_TEMP/api.log"; exit 1
+
+      - name: ZAP API scan (active)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-api-scan.py -t http://localhost:5080/swagger/v1/swagger.json -f openapi \
+            -r api-active.html -J api-active.json -w api-active.md -I || true
+          test -s zap/api-active.json
+
+      - name: Gate (High fails, Medium listed)
+        run: bash .github/zap-gate.sh zap/api-active.json "Active scan: CI-local API"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-api-active
+          path: zap/
+          retention-days: 30
+
+      - name: API log on failure
+        if: failure()
+        run: tail -100 "$RUNNER_TEMP/api.log" || true
+
+  passive-production:
+    name: passive baseline (production)
+    # Not on pull requests: production does not change with a PR.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ZAP baseline (passive only, no form submission)
+        run: |
+          mkdir -p zap && chmod 777 zap
+          for target in "www https://www.kultvibe.com" "api https://api.kultvibe.com/api/health"; do
+            set -- $target
+            docker run --rm -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+              zap-baseline.py -t "$2" -m 2 -r "$1-baseline.html" -J "$1-baseline.json" -w "$1-baseline.md" -I \
+              -z "-config spider.processform=false -config spider.postform=false" || true
+            test -s "zap/$1-baseline.json"
+          done
+
+      - name: Gate (High fails, Medium listed)
+        run: |
+          bash .github/zap-gate.sh zap/www-baseline.json "Passive baseline: www.kultvibe.com"
+          bash .github/zap-gate.sh zap/api-baseline.json "Passive baseline: api.kultvibe.com"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-production-baseline
+          path: zap/
+          retention-days: 30
