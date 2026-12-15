@@ -26,18 +26,29 @@ jobs:
     name: build, lint, tests
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # Throwaway container on an ephemeral runner, reachable only from this job. Not a real credential.
+      MSSQL_SA_PASSWORD: Kv-ci-${{ github.run_id }}-${{ github.run_attempt }}-Aa1!
+    services:
+      mssql:
+        # mcr.microsoft.com/mssql/server:2022-latest, pinned by digest.
+        image: mcr.microsoft.com/mssql/server@sha256:f30bcdd9ede0bc9edcea5423ce88a9aa1d67dd9ff91d0fd69b137a902b27acbb
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Kv-ci-${{ github.run_id }}-${{ github.run_attempt }}-Aa1!
+        ports: ["1433:1433"]
+        # The job waits until this passes before the first step runs.
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"
+          --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "8.0.x"
 
-      - name: Start a throwaway SQL Server (password generated for this run only)
-        run: |
-          PW="Kv$(openssl rand -hex 16)!"
-          echo "::add-mask::$PW"
-          docker run -d --name mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$PW" -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
-          echo "KULTVIBE_TEST_SQLSERVER=Server=localhost,1433;User Id=sa;Password=$PW;TrustServerCertificate=True" >> "$GITHUB_ENV"
+      - name: Point the tests at the SQL Server service container
+        run: echo "KULTVIBE_TEST_SQLSERVER=Server=localhost,1433;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True" >> "$GITHUB_ENV"
 
       - name: Restore (locked)
         run: dotnet restore --locked-mode
@@ -47,14 +58,6 @@ jobs:
 
       - name: Lint (analyzer errors and formatting)
         run: dotnet format analyzers --no-restore --verify-no-changes --severity error
-
-      - name: Wait for SQL Server
-        run: |
-          for i in $(seq 1 60); do
-            docker exec mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$(echo "$KULTVIBE_TEST_SQLSERVER" | sed -E 's/.*Password=([^;]*);.*/\1/')" -Q "SELECT 1" >/dev/null 2>&1 && exit 0
-            sleep 2
-          done
-          echo "SQL Server did not start"; exit 1
 
       - name: Auth coverage test (every endpoint has a policy or is reviewed as anonymous)
         run: dotnet test --no-build -c Release --filter "FullyQualifiedName~AuthCoverageTests"
