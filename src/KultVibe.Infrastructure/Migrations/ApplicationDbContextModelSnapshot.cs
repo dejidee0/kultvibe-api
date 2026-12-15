@@ -692,6 +692,10 @@ namespace KultVibe.Infrastructure.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<string>("ProviderUserIdEncrypted")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
 
@@ -706,6 +710,35 @@ namespace KultVibe.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("ExternalLogins", (string)null);
+                });
+
+            modelBuilder.Entity("KultVibe.Domain.Identity.MfaRecoveryCode", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("CodeHash")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("UsedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("MfaRecoveryCodes", (string)null);
                 });
 
             modelBuilder.Entity("KultVibe.Domain.Identity.OAuthFlow", b =>
@@ -799,6 +832,10 @@ namespace KultVibe.Infrastructure.Migrations
                         .HasMaxLength(13)
                         .HasColumnType("nvarchar(13)");
 
+                    b.Property<string>("DestinationEncrypted")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("datetime2");
 
@@ -845,6 +882,9 @@ namespace KultVibe.Infrastructure.Migrations
 
                     b.Property<Guid>("FamilyId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("MfaVerifiedAt")
+                        .HasColumnType("datetime2");
 
                     b.Property<Guid?>("ReplacedByTokenId")
                         .HasColumnType("uniqueidentifier");
@@ -981,6 +1021,14 @@ namespace KultVibe.Infrastructure.Migrations
                         .HasMaxLength(13)
                         .HasColumnType("nvarchar(13)");
 
+                    b.Property<string>("PhoneEncrypted")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("PhoneHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<DateTime?>("PhoneVerifiedAt")
                         .HasColumnType("datetime2");
 
@@ -1007,6 +1055,9 @@ namespace KultVibe.Infrastructure.Migrations
                     b.Property<string>("TermsVersion")
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
+
+                    b.Property<DateTime?>("TokensValidAfter")
+                        .HasColumnType("datetime2");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2");
@@ -1037,6 +1088,10 @@ namespace KultVibe.Infrastructure.Migrations
                         .IsUnique()
                         .HasFilter("[Phone] IS NOT NULL");
 
+                    b.HasIndex("PhoneHash")
+                        .IsUnique()
+                        .HasFilter("[PhoneHash] IS NOT NULL");
+
                     b.HasIndex("ReferralCode")
                         .IsUnique()
                         .HasFilter("[ReferralCode] IS NOT NULL");
@@ -1044,6 +1099,39 @@ namespace KultVibe.Infrastructure.Migrations
                     b.HasIndex("Source");
 
                     b.ToTable("Users", (string)null);
+                });
+
+            modelBuilder.Entity("KultVibe.Domain.Identity.UserMfa", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("EnabledAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<long>("LastUsedStep")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime?>("PendingCreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("PendingSecretEncrypted")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("SecretEncrypted")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("UserMfa", (string)null);
                 });
 
             modelBuilder.Entity("KultVibe.Domain.Identity.UserRole", b =>
@@ -1501,6 +1589,15 @@ namespace KultVibe.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("KultVibe.Domain.Identity.MfaRecoveryCode", b =>
+                {
+                    b.HasOne("KultVibe.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("KultVibe.Domain.Identity.OtpCode", b =>
                 {
                     b.HasOne("KultVibe.Domain.Identity.User", null)
@@ -1515,6 +1612,15 @@ namespace KultVibe.Infrastructure.Migrations
                     b.HasOne("KultVibe.Domain.Identity.User", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("KultVibe.Domain.Identity.UserMfa", b =>
+                {
+                    b.HasOne("KultVibe.Domain.Identity.User", null)
+                        .WithOne()
+                        .HasForeignKey("KultVibe.Domain.Identity.UserMfa", "UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

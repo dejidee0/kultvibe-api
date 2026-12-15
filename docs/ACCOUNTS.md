@@ -7,7 +7,7 @@ Built 2026-12-02. Off in production until the owner switches it on.
 | Method | Path | Notes |
 | --- | --- | --- |
 | POST | `/api/auth/register` | email, password (min 8), optional handle, userType, companyName (Brand), interests. 202, same reply whether or not the email exists. Emails a 6-digit code. |
-| POST | `/api/auth/verify-otp` | email + code. Signs in: access token in the body, refresh token in the `kv_refresh` cookie. |
+| POST | `/api/auth/verify-otp` | email + code. Signs in: access token in the body, refresh token in the `__Host-kv_refresh` cookie. |
 | POST | `/api/auth/resend-otp` | one code per minute and five per hour per email; same reply for unknown emails. |
 | POST | `/api/auth/login` | wrong email and wrong password give the same 401. Unverified: 403 with `EmailNotVerified` and a new code. |
 | POST | `/api/auth/refresh` | needs header `X-KV-Client`. Rotates the cookie; reuse of a rotated token revokes the whole family. |
@@ -27,7 +27,8 @@ Every `/api/auth/*` and `/api/users/*` endpoint answers 404 while `Features:Acco
 
 - OTP: 6 digits, stored as an HMAC (key derived from `Jwt:Secret`), 10 minute expiry, 5 attempts, a new code replaces the old one.
 - Access token: HS256 JWT, 15 minutes. Refresh token: 256-bit random, stored as SHA-256, 7 days, rotated on every use, rowversion guards concurrent rotation.
-- Cookie: `kv_refresh`, HttpOnly, Secure, SameSite=Lax, Path=/api/auth (www.kultvibe.com and api.kultvibe.com are the same site).
+- Cookie: `__Host-kv_refresh`, HttpOnly, Secure, SameSite=Strict, Path=/ (www.kultvibe.com and api.kultvibe.com are the same site). The old `kv_refresh` cookie (Path=/api/auth) is still read once and then cleared, so nobody was signed out by the switch.
+- CSRF: every cookie-authenticated endpoint needs the `X-KV-Client` header, and a browser Origin must be in `CORS:AllowedOrigins`.
 - Passwords: ASP.NET Core password hasher; unknown emails still run a hash so timing does not reveal accounts.
 - Per-IP limits on every auth route plus per-email throttles in the service.
 
@@ -40,7 +41,7 @@ Every `/api/auth/*` and `/api/users/*` endpoint answers 404 while `Features:Acco
 | `Features:OAuthGoogle`, `OAuth:Google:ClientId`, `OAuth:Google:ClientSecret` | Google sign-in |
 | `Features:OAuthDiscord`, `OAuth:Discord:ClientId`, `OAuth:Discord:ClientSecret` | Discord sign-in |
 | `OAuth:ApiBaseUrl`, `OAuth:FrontendBaseUrl` | already default to the production URLs |
-| `Auth:RefreshCookie:SameSite` | only if the frontend moves to another site (default Lax) |
+| `Auth:RefreshCookie:SameSite` | only if the frontend moves to another site (default Strict) |
 | `Brevo:ApiKey` | already set; also sends the OTP emails, match results and tournament reminders |
 | `Features:PhoneVerification` | `false` until the Termii sender ID is approved. While off, "verified" means email verified and the phone step is hidden |
 | `Termii:ApiKey`, `Termii:WebhookSecret`, `Termii:BaseUrl`, `Termii:SenderId` | phone codes (DND channel). `SenderId` stays empty until CAC registration. Startup refuses `PhoneVerification=true` without key, base URL and sender ID |

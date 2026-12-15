@@ -12,7 +12,7 @@ namespace KultVibe.API.Controllers;
 [ApiController]
 [Route("api/admin")]
 // Admin role (JWT). The Phase 1 Basic credentials work only until the first admin exists.
-[Authorize(Policy = IdentityModule.AdminPolicy)]
+[Authorize(Policy = AuthPolicies.Admin)]
 public class AdminController : ControllerBase
 {
     private readonly IWaitlistService _waitlistService;

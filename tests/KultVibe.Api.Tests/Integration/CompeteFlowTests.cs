@@ -63,7 +63,7 @@ public class CompeteFlowTests : IClassFixture<KultVibeApiFactory>
             new { tournamentId = t.Id, playerAHandle = a.Handle, playerBHandle = outsider.Handle, winnerHandle = a.Handle })).StatusCode);
 
         var match = await _factory.Send(HttpMethod.Post, "/api/admin/matches", admin.Token,
-            new { tournamentId = t.Id, playerAHandle = a.Handle, playerBHandle = "@" + b.Handle, winnerHandle = a.Handle, scoreA = 3, scoreB = 1, evidenceUrl = "https://example.com/clip" })
+            new { tournamentId = t.Id, playerAHandle = a.Handle, playerBHandle = "@" + b.Handle, winnerHandle = a.Handle, scoreA = 3, scoreB = 1, evidenceUrl = "https://youtu.be/clip" })
             .DataAsync<MatchSummaryDto>(HttpStatusCode.Created);
         Assert.Equal(16, match.DeltaA);
         Assert.Equal(-16, match.DeltaB);

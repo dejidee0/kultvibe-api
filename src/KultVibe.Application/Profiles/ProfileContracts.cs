@@ -53,6 +53,8 @@ public sealed class AvatarUploadSignatureDto
     public string PublicId { get; init; } = string.Empty;
     public string AllowedFormats { get; init; } = string.Empty;
     public long MaxBytes { get; init; }
+    /// <summary>Signed incoming transformation (strips EXIF). Send it as the "transformation" form field when present.</summary>
+    public string? Transformation { get; init; }
 }
 
 public sealed class ConfirmAvatarRequest
@@ -159,7 +161,8 @@ public sealed class TeamInviteDto
 public interface ITeamService
 {
     Task<TeamDto> CreateAsync(Guid userId, CreateTeamRequest request, CancellationToken ct = default);
-    Task<TeamDto> GetAsync(Guid teamId, CancellationToken ct = default);
+    /// <summary>Pending invites are included only when the caller is on the team.</summary>
+    Task<TeamDto> GetAsync(Guid teamId, Guid? callerId, CancellationToken ct = default);
     Task<TeamSummaryDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     Task<TeamInviteDto> InviteAsync(Guid userId, Guid teamId, InviteToTeamRequest request, CancellationToken ct = default);
     Task<TeamInviteDto[]> MyInvitesAsync(Guid userId, CancellationToken ct = default);

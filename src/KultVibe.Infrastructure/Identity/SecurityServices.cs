@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using KultVibe.Application.Identity;
 using KultVibe.Domain.Identity;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -75,10 +76,14 @@ public sealed class AccessTokenIssuer : IAccessTokenIssuer
         _options = options.Value; _keys = keys; _time = time;
     }
 
-    public (string Token, DateTime ExpiresAt) Issue(User user)
+    public const string MfaClaim = "mfa_at";
+
+    public (string Token, DateTime ExpiresAt) Issue(User user, DateTime? mfaVerifiedAt = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
-        var expires = now.AddMinutes(_options.AccessTokenExpiryMinutes);
+        // Admins and referees never get more than 15 minutes, whatever the configuration says.
+        var minutes = user.IsPrivileged ? Math.Min(_options.AccessTokenExpiryMinutes, 15) : _options.AccessTokenExpiryMinutes;
+        var expires = now.AddMinutes(minutes);
         var claims = new List<Claim>
         {
             new(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
@@ -88,6 +93,8 @@ public sealed class AccessTokenIssuer : IAccessTokenIssuer
         };
         if (user.Handle is not null) claims.Add(new Claim("handle", user.Handle));
         claims.AddRange(user.Roles.Select(r => new Claim(ClaimTypes.Role, r.Role.ToString())));
+        if (mfaVerifiedAt is DateTime mfa)
+            claims.Add(new Claim(MfaClaim, new DateTimeOffset(DateTime.SpecifyKind(mfa, DateTimeKind.Utc)).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64));
 
         var token = _handler.CreateToken(new SecurityTokenDescriptor
         {
@@ -139,10 +146,71 @@ public sealed class SecretGenerator : ISecretGenerator
 
     public string HashToken(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
+    public string HashKeyed(string scope, string value)
+        => Convert.ToHexString(HMACSHA256.HashData(_keys.OtpHmacKey, Encoding.UTF8.GetBytes($"{scope}|{value}")));
+
     public bool FixedTimeEquals(string a, string b)
         => CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a), Encoding.UTF8.GetBytes(b));
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+}
+
+/// <summary>Users.TokensValidAfter with a 60-second cache; changes in this process invalidate it at once.</summary>
+public sealed class SessionCutoff : ISessionCutoff
+{
+    private readonly KultVibe.Infrastructure.Persistence.ApplicationDbContext _db;
+    private readonly Microsoft.Extensions.Caching.Memory.IMemoryCache _cache;
+
+    public SessionCutoff(KultVibe.Infrastructure.Persistence.ApplicationDbContext db, Microsoft.Extensions.Caching.Memory.IMemoryCache cache)
+    {
+        _db = db; _cache = cache;
+    }
+
+    private static string Key(Guid userId) => $"session-cutoff:{userId:N}";
+
+    public async Task<DateTime?> GetAsync(Guid userId, CancellationToken ct = default)
+    {
+        if (Microsoft.Extensions.Caching.Memory.CacheExtensions.TryGetValue(_cache, Key(userId), out DateTime? cached)) return cached;
+        var row = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.FirstOrDefaultAsync(
+            _db.Users.Where(u => u.Id == userId).Select(u => new { u.TokensValidAfter, u.DeletedAt }), ct);
+        // A deleted (or unknown) account has no valid tokens at all.
+        DateTime? cutoff = row is null ? DateTime.MaxValue : row.DeletedAt ?? row.TokensValidAfter;
+        Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(_cache, Key(userId), cutoff, TimeSpan.FromSeconds(60));
+        return cutoff;
+    }
+
+    public void Invalidate(Guid userId) => _cache.Remove(Key(userId));
+}
+
+/// <summary>Field encryption at rest with ASP.NET Core Data Protection (key ring configured in Program / E1).</summary>
+public sealed class DataProtectionFieldProtector : IFieldProtector
+{
+    private readonly Microsoft.AspNetCore.DataProtection.IDataProtectionProvider _provider;
+    private readonly ILogger<DataProtectionFieldProtector> _logger;
+    private readonly BlindIndexKey _index;
+
+    public DataProtectionFieldProtector(Microsoft.AspNetCore.DataProtection.IDataProtectionProvider provider, BlindIndexKey index, ILogger<DataProtectionFieldProtector> logger)
+    {
+        _provider = provider; _index = index; _logger = logger;
+    }
+
+    public string BlindIndex(string purpose, string value)
+        => Convert.ToHexString(HMACSHA256.HashData(_index.Key, Encoding.UTF8.GetBytes($"{purpose}|{value}")));
+
+    private Microsoft.AspNetCore.DataProtection.IDataProtector For(string purpose) => _provider.CreateProtector("KultVibe.Fields", new[] { purpose });
+
+    public string Protect(string purpose, string plaintext) => Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions.Protect(For(purpose), plaintext);
+
+    public string? Unprotect(string purpose, string? ciphertext)
+    {
+        if (string.IsNullOrEmpty(ciphertext)) return null;
+        try { return Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions.Unprotect(For(purpose), ciphertext); }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            _logger.LogError("Could not decrypt a {Purpose} value: the Data Protection key ring may be missing", purpose);
+            return null;
+        }
+    }
 }
 
 /// <summary>

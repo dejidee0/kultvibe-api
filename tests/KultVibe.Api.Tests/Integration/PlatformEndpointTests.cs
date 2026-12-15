@@ -70,6 +70,10 @@ public class CorsStartupTests
                 builder.UseContentRoot(contentRoot);
                 builder.UseEnvironment("Production");
                 builder.UseSetting("CORS:AllowedOrigins", "");
+                // Production also requires the E1 keys (checked earlier in startup); throwaway values per run.
+                builder.UseSetting("DataProtection:MasterKey", Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
+                builder.UseSetting("Encryption:IndexKey", Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48)));
+                builder.UseSetting("DataProtection:KeysPath", Path.Combine(contentRoot, "keys"));
                 builder.UseSetting("ConnectionStrings:DefaultConnection",
                     $"{KultVibeApiFactory.ServerConnection};Database=KultVibeTests_MustNotBeCreated");
             });

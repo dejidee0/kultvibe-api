@@ -157,7 +157,8 @@ public class SocialFeatureTests : IClassFixture<KultVibeApiFactory>
 
         var invite = await _factory.Send(HttpMethod.Post, $"/api/teams/{team.Id}/invites", captain.Token, new { handle = "@" + mate.Handle }).DataAsync<TeamInviteDto>(HttpStatusCode.Created);
         Assert.Equal(HttpStatusCode.Conflict, (await _factory.Send(HttpMethod.Post, $"/api/teams/{team.Id}/invites", captain.Token, new { handle = mate.Handle })).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await _factory.Send(HttpMethod.Post, $"/api/teams/{team.Id}/invites", mate.Token, new { handle = other.Handle })).StatusCode);
+        // Not on the team yet: same 404 as a team that does not exist.
+        Assert.Equal(HttpStatusCode.NotFound, (await _factory.Send(HttpMethod.Post, $"/api/teams/{team.Id}/invites", mate.Token, new { handle = other.Handle })).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await _factory.Send(HttpMethod.Post, $"/api/team-invites/{invite.Id}/accept", other.Token)).StatusCode);
 
         var invites = await _factory.Send(HttpMethod.Get, "/api/users/me/team-invites", mate.Token).DataAsync<TeamInviteDto[]>();

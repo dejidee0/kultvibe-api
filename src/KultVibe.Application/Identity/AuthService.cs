@@ -13,16 +13,22 @@ public interface IAuthService
 {
     Task<GenericAuthMessage> RegisterAsync(RegisterRequest request, string? ip, CancellationToken ct = default);
     Task<AuthSession> VerifyEmailAsync(VerifyOtpRequest request, string? ip, CancellationToken ct = default);
-    Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, CancellationToken ct = default);
+    Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, string? ip = null, CancellationToken ct = default);
     Task<AuthSession> LoginAsync(LoginRequest request, string? ip, CancellationToken ct = default);
     Task<AuthSession> RefreshAsync(string? refreshToken, string? ip, CancellationToken ct = default);
     Task LogoutAsync(string? refreshToken, CancellationToken ct = default);
-    Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default);
+    Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, string? ip = null, CancellationToken ct = default);
     Task<GenericAuthMessage> ResetPasswordAsync(ResetPasswordRequest request, CancellationToken ct = default);
     Task<UserDto> GetMeAsync(Guid userId, CancellationToken ct = default);
     Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default);
     Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default);
     Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default);
+    /// <summary>After a passed MFA check: rotates this session's refresh token with the MFA time stamped on it.</summary>
+    Task<AuthSession> ElevateSessionAsync(Guid userId, string? refreshToken, string? ip, CancellationToken ct = default);
+    /// <summary>"Sign out all devices": revokes every refresh token and every access token issued so far.</summary>
+    Task SignOutEverywhereAsync(Guid userId, CancellationToken ct = default);
+    /// <summary>Checks the current password, sets the new one and signs out every session.</summary>
+    Task<GenericAuthMessage> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -37,12 +43,18 @@ public sealed class AuthService : IAuthService
     public const string SessionExpiredMessage = "Your session has ended. Please sign in again.";
     public const string ResetSentMessage = "If that email has a KultVibe account, we sent a reset code to it.";
     public const string PasswordResetMessage = "Password updated. You have been signed out on every other device.";
+    public const string PasswordChangedMessage = "Password changed. Sign in again on each of your devices.";
+    public const string WrongPasswordMessage = "Your current password is not correct";
     public const string TooManyAttemptsMessage = "Too many attempts. Please try again later.";
     public const string ResendWaitMessage = "Please wait a minute before requesting another code.";
     public const string NotVerifiedCode = "EmailNotVerified";
+    public const string AccountTypeLockedMessage = "Account type is chosen during onboarding and can't be changed here. Contact support.";
 
     private static readonly TimeSpan ResendCooldown = TimeSpan.FromSeconds(60);
     private const int MaxCodesPerHour = 5;
+    public const int MaxEmailCodesPerDay = 15;
+    public const int MaxEmailCodesPerIpHour = 20;
+    public const int MaxEmailCodesPerIpDay = 50;
 
     private readonly IIdentityRepository _repo;
     private readonly IPasswordService _passwords;
@@ -62,6 +74,14 @@ public sealed class AuthService : IAuthService
     private readonly IAccountLifecycle _lifecycle;
     /// <summary>Null (unit tests) behaves as Open.</summary>
     private readonly IAccountsAccess? _access;
+    private readonly ISessionCutoff? _cutoff;
+    private readonly ILoginLockout? _lockout;
+    private readonly KultVibe.Application.Common.INotificationEmailSender? _ownerAlerts;
+    private readonly KultVibe.Application.Common.ISecurityAlerts? _securityAlerts;
+    private readonly IFieldProtector? _fields;
+
+    /// <summary>UserDto with the phone decrypted for its masked form.</summary>
+    private UserDto Dto(User user) => ToDto(user, _fields.PhoneOf(user));
 
     public AuthService(
         IIdentityRepository repo, IPasswordService passwords, IAccessTokenIssuer tokens, ISecretGenerator secrets,
@@ -69,8 +89,12 @@ public sealed class AuthService : IAuthService
         IValidator<RegisterRequest> registerValidator, IValidator<VerifyOtpRequest> verifyValidator,
         IValidator<ResendOtpRequest> resendValidator, IValidator<LoginRequest> loginValidator,
         IValidator<ForgotPasswordRequest> forgotValidator, IValidator<ResetPasswordRequest> resetValidator,
-        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null)
+        IValidator<UpdateProfileRequest> profileValidator, IAccountLifecycle lifecycle, IAccountsAccess? access = null, ISessionCutoff? cutoff = null,
+        ILoginLockout? lockout = null, KultVibe.Application.Common.INotificationEmailSender? ownerAlerts = null, IFieldProtector? fields = null,
+        KultVibe.Application.Common.ISecurityAlerts? securityAlerts = null)
     {
+        _securityAlerts = securityAlerts;
+        _cutoff = cutoff; _lockout = lockout; _ownerAlerts = ownerAlerts; _fields = fields;
         _lifecycle = lifecycle;
         _access = access;
         _repo = repo; _passwords = passwords; _tokens = tokens; _secrets = secrets; _throttle = throttle;
@@ -117,7 +141,7 @@ public sealed class AuthService : IAuthService
         if (existing is null) _repo.AddUser(user);
         await _repo.SaveChangesAsync(ct);
 
-        await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+        await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct, ip);
         return new GenericAuthMessage { Message = CodeSentMessage };
     }
 
@@ -140,7 +164,7 @@ public sealed class AuthService : IAuthService
         return await CreateSessionAsync(user, null, ip, ct);
     }
 
-    public async Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, CancellationToken ct = default)
+    public async Task<GenericAuthMessage> ResendVerificationAsync(ResendOtpRequest request, string? ip = null, CancellationToken ct = default)
     {
         await ValidateAsync(_resendValidator, request, ct);
         var email = NormalizeEmail(request.Email);
@@ -151,7 +175,7 @@ public sealed class AuthService : IAuthService
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is not null && !user.IsEmailVerified && user.DeletedAt is null)
-            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct, ip);
         return new GenericAuthMessage { Message = CodeSentMessage };
     }
 
@@ -159,9 +183,9 @@ public sealed class AuthService : IAuthService
     {
         await ValidateAsync(_loginValidator, request, ct);
         var email = NormalizeEmail(request.Email);
-        var key = $"login:{email}";
-        if (!_throttle.TryRecord(key, 10, TimeSpan.FromMinutes(15)))
-            throw new TooManyRequestsException(TooManyAttemptsMessage);
+        // Lockout with exponential backoff per account and per IP; the same 429 for every email.
+        if (_lockout?.RetryAfter(email, ip) is TimeSpan wait)
+            throw new TooManyRequestsException(TooManyAttemptsMessage, wait);
         await _access.EnsureAllowedAsync(email, ct);
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
@@ -169,19 +193,25 @@ public sealed class AuthService : IAuthService
         {
             // Spend the same time as a real check so response timing does not reveal accounts.
             _passwords.VerifyAgainstDummy(request.Password);
+            _lockout?.RecordFailure(email, ip);
             throw new UnauthorizedException(InvalidLoginMessage);
         }
 
         var (valid, needsRehash) = _passwords.Verify(user, user.PasswordHash, request.Password);
-        if (!valid) throw new UnauthorizedException(InvalidLoginMessage);
+        if (!valid)
+        {
+            var failures = _lockout?.RecordFailure(email, ip) ?? 0;
+            await WarnOwnerAsync(user, failures, ct);
+            throw new UnauthorizedException(InvalidLoginMessage);
+        }
 
-        _throttle.Reset(key);
+        _lockout?.RecordSuccess(email);
         if (needsRehash) user.PasswordHash = _passwords.Hash(user, request.Password);
 
         if (!user.IsEmailVerified)
         {
             await _repo.SaveChangesAsync(ct);
-            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct);
+            await SendCodeAsync(user, OtpPurpose.VerifyEmail, throwWhenThrottled: false, ct, ip);
             throw new ForbiddenException("Verify your email to continue. We sent you a new code.", NotVerifiedCode);
         }
 
@@ -217,7 +247,7 @@ public sealed class AuthService : IAuthService
             throw new UnauthorizedException(SessionExpiredMessage);
         }
 
-        var session = await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current);
+        var session = await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current, mfaVerifiedAt: current.MfaVerifiedAt);
         return session;
     }
 
@@ -230,7 +260,7 @@ public sealed class AuthService : IAuthService
         await _repo.SaveChangesAsync(ct);
     }
 
-    public async Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct = default)
+    public async Task<GenericAuthMessage> ForgotPasswordAsync(ForgotPasswordRequest request, string? ip = null, CancellationToken ct = default)
     {
         await ValidateAsync(_forgotValidator, request, ct);
         var email = NormalizeEmail(request.Email);
@@ -241,7 +271,7 @@ public sealed class AuthService : IAuthService
 
         var user = await _repo.FindUserByEmailAsync(email, ct);
         if (user is not null && user.DeletedAt is null)
-            await SendCodeAsync(user, OtpPurpose.ResetPassword, throwWhenThrottled: false, ct);
+            await SendCodeAsync(user, OtpPurpose.ResetPassword, throwWhenThrottled: false, ct, ip);
         return generic;
     }
 
@@ -260,7 +290,9 @@ public sealed class AuthService : IAuthService
         user.PasswordHash = _passwords.Hash(user, request.NewPassword);
         user.EmailVerifiedAt ??= Now; // reading the code proves the inbox
         await _repo.RevokeAllForUserAsync(user.Id, "password-reset", Now, ct);
+        user.TokensValidAfter = Now;
         await _repo.SaveChangesAsync(ct);
+        _cutoff?.Invalidate(user.Id);
         await _lifecycle.OnVerifiedAsync(user.Id, ct);
         return new GenericAuthMessage { Message = PasswordResetMessage };
     }
@@ -269,7 +301,7 @@ public sealed class AuthService : IAuthService
     {
         var user = await _repo.FindUserByIdAsync(userId, ct);
         if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
-        return ToDto(user);
+        return Dto(user);
     }
 
     public async Task<UserDto> UpdateProfileAsync(Guid userId, UpdateProfileRequest request, CancellationToken ct = default)
@@ -285,7 +317,14 @@ public sealed class AuthService : IAuthService
             user.Handle = handle;
             user.HandleNormalized = handle.ToLowerInvariant();
         }
-        if (request.UserType is not null) user.UserType = ParseUserType(request.UserType);
+        if (request.UserType is not null)
+        {
+            // The account type is chosen once, during onboarding. Afterwards it is not client-settable
+            // (mass-assignment guard): only the same value is accepted, as a no-op.
+            var type = ParseUserType(request.UserType);
+            if (user.OnboardedAt is not null && type != user.UserType) throw new ValidationException(AccountTypeLockedMessage);
+            user.UserType = type;
+        }
         if (request.CompanyName is not null) user.CompanyName = string.IsNullOrWhiteSpace(request.CompanyName) ? null : request.CompanyName.Trim();
         if (user.UserType == UserType.Brand && string.IsNullOrWhiteSpace(user.CompanyName))
             throw new ValidationException("Company name is required for brands");
@@ -311,7 +350,7 @@ public sealed class AuthService : IAuthService
         }
 
         await _repo.SaveChangesAsync(ct);
-        return ToDto(user);
+        return Dto(user);
     }
 
     public async Task<UserDto> BootstrapAdminAsync(BootstrapAdminRequest request, CancellationToken ct = default)
@@ -322,13 +361,56 @@ public sealed class AuthService : IAuthService
             throw new NotFoundException("No verified account uses that email");
         user.Roles.Add(new UserRole { UserId = user.Id, Role = Role.Admin, GrantedAt = Now });
         await _repo.SaveChangesAsync(ct);
-        return ToDto(user);
+        return Dto(user);
     }
 
     public Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct = default)
-        => CreateSessionAsync(user, familyId, ip, ct, rotateFrom: null);
+        => CreateSessionAsync(user, familyId, ip, ct, rotateFrom: null, mfaVerifiedAt: null);
 
-    private async Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct, RefreshToken? rotateFrom)
+    public async Task SignOutEverywhereAsync(Guid userId, CancellationToken ct = default)
+    {
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        await _repo.RevokeAllForUserAsync(user.Id, "sign-out-everywhere", Now, ct);
+        user.TokensValidAfter = Now;
+        await _repo.SaveChangesAsync(ct);
+        _cutoff?.Invalidate(user.Id);
+        _logger.LogInformation("User {UserId} signed out of every device", user.Id);
+    }
+
+    public async Task<GenericAuthMessage> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct = default)
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrEmpty(request.CurrentPassword)) errors.Add("Current password is required");
+        if (string.IsNullOrEmpty(request.NewPassword) || request.NewPassword.Length < 8) errors.Add("Password must be at least 8 characters");
+        else if (request.NewPassword.Length > 128) errors.Add("Password must be 128 characters or fewer");
+        if (errors.Count > 0) throw new ValidationException(errors);
+        if (!_throttle.TryRecord($"change-password:{userId:N}", 5, TimeSpan.FromMinutes(15))) throw new TooManyRequestsException(TooManyAttemptsMessage);
+
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        if (user.PasswordHash is null) throw new ValidationException("This account signs in with Google or Discord. Use Forgot password to add one.");
+        if (!_passwords.Verify(user, user.PasswordHash, request.CurrentPassword).Valid) throw new ValidationException(WrongPasswordMessage);
+
+        user.PasswordHash = _passwords.Hash(user, request.NewPassword);
+        await _repo.RevokeAllForUserAsync(user.Id, "password-change", Now, ct);
+        user.TokensValidAfter = Now;
+        await _repo.SaveChangesAsync(ct);
+        _cutoff?.Invalidate(user.Id);
+        return new GenericAuthMessage { Message = PasswordChangedMessage };
+    }
+
+    public async Task<AuthSession> ElevateSessionAsync(Guid userId, string? refreshToken, string? ip, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) throw new UnauthorizedException(SessionExpiredMessage);
+        var current = await _repo.FindRefreshTokenAsync(_secrets.HashToken(refreshToken), ct);
+        if (current is null || current.UserId != userId || !current.IsActive(Now)) throw new UnauthorizedException(SessionExpiredMessage);
+        var user = await _repo.FindUserByIdAsync(userId, ct);
+        if (user is null || user.DeletedAt is not null) throw new UnauthorizedException(SessionExpiredMessage);
+        return await CreateSessionAsync(user, current.FamilyId, ip, ct, rotateFrom: current, mfaVerifiedAt: Now);
+    }
+
+    private async Task<AuthSession> CreateSessionAsync(User user, Guid? familyId, string? ip, CancellationToken ct, RefreshToken? rotateFrom, DateTime? mfaVerifiedAt)
     {
         var now = Now;
         var plain = _secrets.NewToken();
@@ -337,8 +419,12 @@ public sealed class AuthService : IAuthService
             UserId = user.Id,
             TokenHash = _secrets.HashToken(plain),
             FamilyId = familyId ?? Guid.NewGuid(),
-            ExpiresAt = now + RefreshToken.Lifetime,
+            // Admins and referees: 24 hours that rotation never extends. Everyone else: 7 days, sliding.
+            ExpiresAt = user.IsPrivileged
+                ? (rotateFrom is null ? now + RefreshToken.PrivilegedLifetime : Min(rotateFrom.ExpiresAt, now + RefreshToken.PrivilegedLifetime))
+                : now + RefreshToken.Lifetime,
             CreatedByIp = ip,
+            MfaVerifiedAt = mfaVerifiedAt,
         };
         _repo.AddRefreshToken(token);
         user.LastLoginAt = now;
@@ -363,15 +449,28 @@ public sealed class AuthService : IAuthService
             throw new UnauthorizedException(SessionExpiredMessage);
         }
 
-        var (access, expires) = _tokens.Issue(user);
-        return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = ToDto(user) }, plain, token.ExpiresAt);
+        // F2: every new admin sign-in (not a refresh) is emailed to all admins, once per admin and IP per hour.
+        if (rotateFrom is null && _securityAlerts is not null && user.HasRole(Role.Admin))
+            await _securityAlerts.RaiseAsync(KultVibe.Application.Common.ISecurityAlerts.AdminSignIn, "New admin sign-in",
+                $"Admin @{user.Handle ?? user.Id.ToString()} signed in at {now:u} from {ip ?? "an unknown address"}. If this was not them, sign out all devices and change the password.",
+                $"{user.Id}:{ip}", ct);
+
+        var (access, expires) = _tokens.Issue(user, mfaVerifiedAt);
+        return new AuthSession(new AuthResponse { AccessToken = access, AccessTokenExpiresAt = expires, User = Dto(user) }, plain, token.ExpiresAt);
     }
 
-    private async Task SendCodeAsync(User user, OtpPurpose purpose, bool throwWhenThrottled, CancellationToken ct)
+    /// <summary>
+    /// Email code cost caps (Prompt 5): per address one a minute, 5 an hour and 15 a day; per IP 20 an hour and
+    /// 50 a day across all addresses. Over a cap nothing is sent and the reply does not change.
+    /// </summary>
+    private async Task SendCodeAsync(User user, OtpPurpose purpose, bool throwWhenThrottled, CancellationToken ct, string? ip = null)
     {
         var cooldownOk = _throttle.TryRecord($"otp-cooldown:{purpose}:{user.Email}", 1, ResendCooldown);
         var hourlyOk = cooldownOk && _throttle.TryRecord($"otp-hourly:{purpose}:{user.Email}", MaxCodesPerHour, TimeSpan.FromHours(1));
-        if (!cooldownOk || !hourlyOk)
+        var dailyOk = hourlyOk && _throttle.TryRecord($"otp-daily:{user.Email}", MaxEmailCodesPerDay, TimeSpan.FromDays(1));
+        var ipOk = dailyOk && (ip is null || (_throttle.TryRecord($"otp-ip-hourly:{ip}", MaxEmailCodesPerIpHour, TimeSpan.FromHours(1))
+                                             && _throttle.TryRecord($"otp-ip-daily:{ip}", MaxEmailCodesPerIpDay, TimeSpan.FromDays(1))));
+        if (!ipOk)
         {
             if (throwWhenThrottled) throw new TooManyRequestsException(ResendWaitMessage);
             return;
@@ -413,6 +512,22 @@ public sealed class AuthService : IAuthService
         otp.ConsumedAt = Now;
     }
 
+    private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
+
+    /// <summary>After 10 wrong passwords in a row (and every 10 after), tell the owner, at most once an hour.</summary>
+    private async Task WarnOwnerAsync(User user, int failures, CancellationToken ct)
+    {
+        if (_ownerAlerts is null || failures < 10 || failures % 10 != 0) return;
+        if (!_throttle.TryRecord($"login-warning:{user.Id:N}", 1, TimeSpan.FromHours(1))) return;
+        try
+        {
+            await _ownerAlerts.SendAsync(user.Email, user.Handle, "Someone is trying to sign in to your KultVibe account", "Failed sign-in attempts",
+                $"There were {failures} wrong-password attempts on your account. Sign-in is paused for a while after repeated failures. " +
+                "If this wasn't you, nothing has been accessed, but choose a new password using Forgot password, and never share it.", "/forgot-password", ct);
+        }
+        catch (Exception ex) { _logger.LogError(ex, "Could not send the failed sign-in warning to user {UserId}", user.Id); }
+    }
+
     public static string NormalizeEmail(string email) => email.Trim().ToLowerInvariant();
 
     private static UserType ParseUserType(string value) => Enum.Parse<UserType>(value.Trim(), ignoreCase: true);
@@ -428,7 +543,7 @@ public sealed class AuthService : IAuthService
     private static string[] Split(string? csv)
         => csv?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? Array.Empty<string>();
 
-    public static UserDto ToDto(User user) => new()
+    public static UserDto ToDto(User user, string? phone = null) => new()
     {
         Id = user.Id,
         Email = user.Email,
@@ -446,13 +561,14 @@ public sealed class AuthService : IAuthService
         AvatarUrl = user.AvatarUrl,
         Region = user.Region,
         MainGame = user.MainGame,
-        PhoneMasked = user.PhoneVerifiedAt is null ? null : PhoneNumbers.Mask(user.Phone),
+        PhoneMasked = user.PhoneVerifiedAt is null ? null : PhoneNumbers.Mask(phone ?? user.Phone),
         PhoneVerified = user.PhoneVerifiedAt is not null,
         IsFoundingMember = user.IsFoundingMember,
         FoundingNumber = user.FoundingNumber,
         ReferralCode = user.ReferralCode,
         MarketingConsent = user.MarketingConsent,
         TermsVersion = user.TermsVersion,
+        MfaRequired = user.IsPrivileged,
     };
 
     private static async Task ValidateAsync<T>(IValidator<T> validator, T request, CancellationToken ct)

@@ -134,13 +134,17 @@ public sealed class TeamService : ITeamService
         _db.Teams.Add(team);
         try { await _db.SaveChangesAsync(ct); }
         catch (DbUpdateException) { throw new ConflictException("That team name is taken"); }
-        return await GetAsync(team.Id, ct);
+        return await GetAsync(team.Id, userId, ct);
     }
 
-    public async Task<TeamDto> GetAsync(Guid teamId, CancellationToken ct = default)
+    public async Task<TeamDto> GetAsync(Guid teamId, Guid? callerId, CancellationToken ct = default)
     {
         var team = await _db.Teams.AsNoTracking().Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == teamId, ct) ?? throw new NotFoundException("Team not found");
-        var invites = await _db.TeamInvites.AsNoTracking().Where(i => i.TeamId == teamId && i.Status == InviteStatus.Pending).ToListAsync(ct);
+        // The roster is public; who has been invited is only for the team's own members.
+        var member = callerId is Guid me && team.Members.Any(m => m.UserId == me);
+        var invites = member
+            ? await _db.TeamInvites.AsNoTracking().Where(i => i.TeamId == teamId && i.Status == InviteStatus.Pending).ToListAsync(ct)
+            : new List<TeamInvite>();
         var refs = await PlayerRefs.LoadAsync(_db, team.Members.Select(m => m.UserId).Concat(invites.SelectMany(i => new[] { i.InvitedUserId, i.InvitedByUserId })).Append(team.OwnerUserId), ct);
         return new TeamDto
         {
@@ -159,6 +163,8 @@ public sealed class TeamService : ITeamService
     public async Task<TeamInviteDto> InviteAsync(Guid userId, Guid teamId, InviteToTeamRequest request, CancellationToken ct = default)
     {
         var team = await _db.Teams.AsNoTracking().Include(t => t.Members).FirstOrDefaultAsync(t => t.Id == teamId, ct) ?? throw new NotFoundException("Team not found");
+        // Outsiders get the same 404 as a missing team; members who are not captain get 403.
+        if (!team.Members.Any(m => m.UserId == userId)) throw new NotFoundException("Team not found");
         if (!team.Members.Any(m => m.UserId == userId && m.Role == TeamRole.Captain)) throw new ForbiddenException("Only the captain can invite players");
         var handle = (request.Handle ?? string.Empty).Trim().TrimStart('@').ToLowerInvariant();
         var invitee = await _db.Users.AsNoTracking().IgnoreAutoIncludes().FirstOrDefaultAsync(u => u.HandleNormalized == handle && u.DeletedAt == null, ct)
@@ -201,7 +207,7 @@ public sealed class TeamService : ITeamService
         await _db.SaveChangesAsync(ct);
         var team = await _db.Teams.AsNoTracking().FirstAsync(t => t.Id == invite.TeamId, ct);
         await _notifications.NotifyAsync(invite.InvitedByUserId, "TeamInviteAnswered", accept ? $"New teammate on {team.Name}" : $"Invite declined for {team.Name}", null, "/dashboard/teams", ct: ct);
-        return await GetAsync(invite.TeamId, ct);
+        return await GetAsync(invite.TeamId, userId, ct);
     }
 
     public async Task LeaveAsync(Guid userId, Guid teamId, CancellationToken ct = default)
@@ -246,9 +252,11 @@ public sealed class AccountDataService : IAccountDataService
     private readonly TimeProvider _time;
     private readonly ILogger<AccountDataService> _logger;
 
-    public AccountDataService(ApplicationDbContext db, IAvatarService avatars, TimeProvider time, ILogger<AccountDataService> logger)
+    private readonly IFieldProtector _fields;
+
+    public AccountDataService(ApplicationDbContext db, IAvatarService avatars, TimeProvider time, ILogger<AccountDataService> logger, IFieldProtector fields)
     {
-        _db = db; _avatars = avatars; _time = time; _logger = logger;
+        _db = db; _avatars = avatars; _time = time; _logger = logger; _fields = fields;
     }
 
     public async Task<object> ExportAsync(Guid userId, CancellationToken ct = default)
@@ -260,7 +268,7 @@ public sealed class AccountDataService : IAccountDataService
             account = new
             {
                 u.Id, u.Email, u.Handle, UserType = u.UserType.ToString(), u.CompanyName, u.Interests, u.Games, u.City, u.Region, u.Bio, u.AvatarUrl, u.MainGame,
-                u.Phone, u.PhoneVerifiedAt, u.EmailVerifiedAt, u.OnboardedAt, u.LastLoginAt, u.CreatedAt, u.IsFoundingMember, u.FoundingNumber,
+                Phone = _fields.PhoneOf(u), u.PhoneVerifiedAt, u.EmailVerifiedAt, u.OnboardedAt, u.LastLoginAt, u.CreatedAt, u.IsFoundingMember, u.FoundingNumber,
                 u.ReferralCode, u.ReferredByCode, u.Source, Roles = u.Roles.Select(r => r.Role.ToString()),
             },
             signIns = await _db.ExternalLogins.AsNoTracking().Where(e => e.UserId == userId).Select(e => new { Provider = e.Provider.ToString(), e.Email, e.CreatedAt }).ToListAsync(ct),
@@ -291,6 +299,8 @@ public sealed class AccountDataService : IAccountDataService
         user.Handle = null; user.HandleNormalized = null; user.PasswordHash = null; user.CompanyName = null;
         user.Bio = null; user.AvatarUrl = null; user.AvatarPublicId = null; user.City = null; user.Region = null; user.MainGame = null;
         user.Games = null; user.Interests = null; user.Phone = null; user.PhoneVerifiedAt = null;
+        user.PhoneEncrypted = null; user.PhoneHash = null;
+        user.TokensValidAfter = now;
         await _db.RefreshTokens.Where(t => t.UserId == userId && t.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now).SetProperty(t => t.RevokedReason, "account-deleted"), ct);
         await _db.ExternalLogins.Where(e => e.UserId == userId).ExecuteDeleteAsync(ct);
@@ -339,19 +349,7 @@ public sealed class CloudinaryAvatarService : IAvatarService
     public Task<AvatarUploadSignatureDto> CreateSignatureAsync(Guid userId, CancellationToken ct = default)
     {
         EnsureConfigured();
-        var timestamp = _time.GetUtcNow().ToUnixTimeSeconds();
-        var folder = Folder(userId);
-        var publicId = Guid.NewGuid().ToString("N");
-        var formats = string.Join(",", AllowedFormats);
-        var signature = Sign(new SortedDictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["allowed_formats"] = formats, ["folder"] = folder, ["public_id"] = publicId, ["timestamp"] = timestamp.ToString(),
-        });
-        return Task.FromResult(new AvatarUploadSignatureDto
-        {
-            UploadUrl = $"https://api.cloudinary.com/v1_1/{_options.CloudName}/image/upload", ApiKey = _options.ApiKey, Timestamp = timestamp,
-            Signature = signature, Folder = folder, PublicId = publicId, AllowedFormats = formats, MaxBytes = _options.MaxAvatarBytes,
-        });
+        return Task.FromResult(CloudinaryApi.CreateSignature(_options, _time, Folder(userId), _options.MaxAvatarBytes));
     }
 
     public async Task<string> ConfirmAsync(Guid userId, ConfirmAvatarRequest request, CancellationToken ct = default)
@@ -362,7 +360,8 @@ public sealed class CloudinaryAvatarService : IAvatarService
             throw new ValidationException("That upload does not belong to your account");
 
         var resource = await GetResourceAsync(fullId, ct) ?? throw new ValidationException("Upload not found. Try again.");
-        if (!AllowedFormats.Contains(resource.Format?.ToLowerInvariant()) || resource.Bytes > _options.MaxAvatarBytes || resource.Bytes <= 0)
+        if (!AllowedFormats.Contains(resource.Format?.ToLowerInvariant()) || resource.Bytes > _options.MaxAvatarBytes || resource.Bytes <= 0
+            || !await CloudinaryApi.HasImageSignatureAsync(_http, resource, ct))
         {
             await DestroyAsync(fullId, ct);
             throw new ValidationException($"Avatar must be a JPG, PNG or WebP image up to {_options.MaxAvatarBytes / (1024 * 1024)} MB");
@@ -392,8 +391,6 @@ public sealed class CloudinaryAvatarService : IAvatarService
         if (!IsConfigured) throw new BusinessRuleException("Avatar uploads are not set up yet");
     }
 
-    private string Sign(SortedDictionary<string, string> parameters) => CloudinaryApi.Sign(_options, parameters);
-
     private Task<CloudinaryApi.Resource?> GetResourceAsync(string publicId, CancellationToken ct) => CloudinaryApi.GetResourceAsync(_http, _options, publicId, ct);
     private Task DestroyAsync(string publicId, CancellationToken ct) => CloudinaryApi.DestroyAsync(_http, _options, _time, publicId, ct);
 }
@@ -409,7 +406,13 @@ public static class CloudinaryApi
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(toSign))).ToLowerInvariant();
     }
 
-    /// <summary>A signature that pins folder, public id and formats: the browser cannot upload anywhere else.</summary>
+    /// <summary>
+    /// Incoming transformation: Cloudinary re-encodes the upload before storing it, which drops EXIF and
+    /// other metadata (camera, GPS location) from the stored original, and caps its size.
+    /// </summary>
+    public const string UploadTransformation = "c_limit,w_1024,h_1024";
+
+    /// <summary>A signature that pins folder, public id, formats and the metadata-stripping transformation.</summary>
     public static AvatarUploadSignatureDto CreateSignature(CloudinaryOptions options, TimeProvider time, string folder, long maxBytes)
     {
         var timestamp = time.GetUtcNow().ToUnixTimeSeconds();
@@ -418,11 +421,13 @@ public static class CloudinaryApi
         var signature = Sign(options, new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["allowed_formats"] = formats, ["folder"] = folder, ["public_id"] = publicId, ["timestamp"] = timestamp.ToString(),
+            ["transformation"] = UploadTransformation,
         });
         return new AvatarUploadSignatureDto
         {
             UploadUrl = $"https://api.cloudinary.com/v1_1/{options.CloudName}/image/upload", ApiKey = options.ApiKey, Timestamp = timestamp,
             Signature = signature, Folder = folder, PublicId = publicId, AllowedFormats = formats, MaxBytes = maxBytes,
+            Transformation = UploadTransformation,
         };
     }
 
@@ -431,6 +436,32 @@ public static class CloudinaryApi
         [JsonPropertyName("bytes")] public long Bytes { get; set; }
         [JsonPropertyName("format")] public string? Format { get; set; }
         [JsonPropertyName("version")] public long Version { get; set; }
+        [JsonPropertyName("secure_url")] public string? SecureUrl { get; set; }
+    }
+
+    /// <summary>
+    /// Reads the first bytes of the stored file and checks the magic number matches the format Cloudinary
+    /// reports (JPEG, PNG or WebP). A file that only claims to be an image fails.
+    /// </summary>
+    public static async Task<bool> HasImageSignatureAsync(HttpClient http, Resource resource, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(resource.SecureUrl, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps
+            || !url.Host.Equals("res.cloudinary.com", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, KultVibe.Application.Common.ImageSignature.BytesNeeded - 1);
+            using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!res.IsSuccessStatusCode) return false;
+            await using var stream = await res.Content.ReadAsStreamAsync(ct);
+            var head = new byte[KultVibe.Application.Common.ImageSignature.BytesNeeded];
+            var read = 0;
+            while (read < head.Length && await stream.ReadAsync(head.AsMemory(read), ct) is var n and > 0) read += n;
+            var detected = KultVibe.Application.Common.ImageSignature.Detect(head.AsSpan(0, read));
+            var claimed = resource.Format?.ToLowerInvariant() == "jpeg" ? "jpg" : resource.Format?.ToLowerInvariant();
+            return detected is not null && detected == claimed;
+        }
+        catch (HttpRequestException) { return false; }
     }
 
     public static async Task<Resource?> GetResourceAsync(HttpClient http, CloudinaryOptions options, string publicId, CancellationToken ct)

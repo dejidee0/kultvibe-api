@@ -18,6 +18,9 @@ public class ApplicationDbContext : DbContext
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<ExternalLogin> ExternalLogins => Set<ExternalLogin>();
     public DbSet<OAuthFlow> OAuthFlows => Set<OAuthFlow>();
+    // Prompt 5: admin and referee MFA
+    public DbSet<UserMfa> UserMfa => Set<UserMfa>();
+    public DbSet<MfaRecoveryCode> MfaRecoveryCodes => Set<MfaRecoveryCode>();
 
     // Profiles, Compete, Notifications, Admin and AI modules (Phase 2, Prompt 3)
     public DbSet<KultVibe.Domain.Compete.RankThreshold> RankThresholds => Set<KultVibe.Domain.Compete.RankThreshold>();

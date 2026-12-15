@@ -61,7 +61,7 @@ public static class AuthHelpers
     /// <summary>The refresh cookie value currently held by the client, read from Set-Cookie.</summary>
     public static string? RefreshCookieFrom(HttpResponseMessage response)
         => response.Headers.TryGetValues("Set-Cookie", out var values)
-            ? values.Select(v => v.Split(';')[0]).Where(v => v.StartsWith("kv_refresh=")).Select(v => v["kv_refresh=".Length..]).LastOrDefault()
+            ? values.Select(v => v.Split(';')[0]).Where(v => v.StartsWith("__Host-kv_refresh=")).Select(v => v["__Host-kv_refresh=".Length..]).LastOrDefault()
             : null;
 
     public static async Task<ApiResponse<T>> BodyAsync<T>(this HttpResponseMessage response)

@@ -1,6 +1,7 @@
 using System.Threading.RateLimiting;
 using KultVibe.API.Auth;
 using KultVibe.API.Middleware;
+using KultVibe.API.Security;
 using KultVibe.API.Realtime;
 using KultVibe.Application;
 using KultVibe.Infrastructure;
@@ -17,12 +18,22 @@ var builder = WebApplication.CreateBuilder(args);
 // ---- Layer registration (Clean Architecture composition root) ----
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+// E1: Data Protection key ring (encrypted with DataProtection:MasterKey) and the blind-index key.
+KultVibe.Infrastructure.Identity.DataProtectionSetup.AddFieldEncryption(builder.Services, builder.Configuration, builder.Environment.ContentRootPath, builder.Environment.IsProduction());
 
 // ---- Identity module: JWT bearer, Admin policy (Basic only until the first admin exists), auth rate limits ----
 builder.AddIdentityModule();
 
 // ---- Profiles, Compete, Notifications (SignalR), Admin and AI modules (Phase 2, Prompt 3) ----
 builder.AddPhase2Module();
+builder.AddGlobalRateLimits();
+builder.AddCloudflareOriginLock();
+// F1: Sentry error reporting, only when Sentry:Dsn is configured (scrubbed, no PII).
+builder.AddSentryMonitoring();
+// JSON bodies are small (uploads go straight to Cloudinary): cap every request body at 1 MB (C4).
+const long MaxRequestBodyBytes = 1_048_576;
+builder.WebHost.ConfigureKestrel(o => { o.AddServerHeader = false; o.Limits.MaxRequestBodySize = MaxRequestBodyBytes; });
+builder.Services.Configure<Microsoft.AspNetCore.Builder.IISServerOptions>(o => o.MaxRequestBodySize = MaxRequestBodyBytes);
 
 // ---- CORS: Master Plan 2.5, CORS__AllowedOrigins ----
 const string corsPolicyName = "KultVibeFrontend";
@@ -65,15 +76,15 @@ builder.Services.AddRateLimiter(options =>
 
     options.OnRejected = async (context, cancellationToken) =>
     {
-        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        // Tell the client when to try again (B4). Fixed windows report the time left in the window.
+        var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : TimeSpan.FromSeconds(60);
+        context.HttpContext.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         var policy = context.HttpContext.GetEndpoint()?.Metadata
             .GetMetadata<EnableRateLimitingAttribute>()?.PolicyName;
         var message = policy == RateLimitPolicies.WaitlistSignup
             ? "Too many signup attempts. Please try again later."
             : "Too many requests. Please try again later.";
-        await context.HttpContext.Response.WriteAsJsonAsync(
-            ApiResponse.FailureResponse(message),
-            cancellationToken);
+        await Problems.WriteAsync(context.HttpContext, StatusCodes.Status429TooManyRequests, message);
     };
 
     // Strict per-IP limit on the email lookup so it cannot be used to enumerate signups.
@@ -102,7 +113,9 @@ builder.Services.AddRateLimiter(options =>
 });
 
 // ---- Controllers, Swagger ----
-builder.Services.AddControllers();
+// C5: every failed ApiResponse becomes an ApiProblem; binding errors never show parser internals.
+builder.Services.AddControllers(o => o.Filters.Add<ProblemResultFilter>())
+    .ConfigureApiBehaviorOptions(o => o.InvalidModelStateResponseFactory = Problems.InvalidModelState);
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
@@ -132,6 +145,10 @@ builder.Services.AddSwaggerGen(c =>
     });
 });
 
+// E3: every log provider writes through the scrubber (no tokens, passwords, OTPs, full emails or phones).
+builder.Services.AddLogScrubbing();
+builder.Services.AddSingleton<SecuritySpikeMonitor>();
+
 var app = builder.Build();
 
 // Fail before touching the database if accounts are open without a signing secret.
@@ -147,14 +164,41 @@ if (app.Configuration.GetValue<bool>("Features:PhoneVerification")
         "Termii:SenderId (approved sender ID), or turn Features:PhoneVerification off.");
 }
 
+// Turnstile needs its server secret once switched on.
+if (app.Configuration.GetValue<bool>("Features:Turnstile") && string.IsNullOrWhiteSpace(app.Configuration["Turnstile:SecretKey"]))
+    throw new InvalidOperationException("Features:Turnstile is true but Turnstile:SecretKey is not set.");
+
 // ---- Apply pending EF Core migrations on startup ----
+// E2: the app can run as a least-privilege database user. Schema changes then use a separate login
+// (ConnectionStrings:MigrationConnection, the database owner). Database:MigrateOnStartup=false skips
+// them entirely, for when migrations are applied as a separate step. See docs/SECURITY.md.
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    db.Database.Migrate();
+    if (app.Configuration.GetValue("Database:MigrateOnStartup", true))
+    {
+        var migrationConnection = app.Configuration.GetConnectionString("MigrationConnection");
+        if (string.IsNullOrWhiteSpace(migrationConnection))
+        {
+            db.Database.Migrate();
+        }
+        else
+        {
+            var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlServer(migrationConnection).Options;
+            using var owner = new ApplicationDbContext(options);
+            owner.Database.Migrate();
+        }
+    }
+    // E1: encrypt any phone numbers and OAuth ids stored before field encryption (no-op afterwards).
+    await KultVibe.Infrastructure.Identity.FieldEncryptionBackfill.RunAsync(db,
+        scope.ServiceProvider.GetRequiredService<KultVibe.Application.Identity.IFieldProtector>(), app.Logger);
 }
 
 // ---- Middleware pipeline ----
+app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseMiddleware<SecurityHeadersMiddleware>();
+// F2: outside the exception handler so it sees the final status of every response.
+app.UseMiddleware<SecuritySpikeMiddleware>();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
 // ACME challenge files must be reachable without HTTPS redirects or authentication.
@@ -175,6 +219,10 @@ catch
 
 app.UseWhen(context => context.Request.Path.StartsWithSegments("/.well-known"), branch =>
 {
+    // G3: RFC 9116 security contact, served from code (deploys never touch the .well-known folder).
+    branch.Use((context, next) => context.Request.Path.Equals(SecurityTxt.Path, StringComparison.OrdinalIgnoreCase)
+        ? SecurityTxt.WriteAsync(context)
+        : next());
     if (wellKnownFiles is not null)
     {
         branch.UseStaticFiles(new StaticFileOptions
@@ -193,6 +241,17 @@ app.UseWhen(context => context.Request.Path.StartsWithSegments("/.well-known"), 
     });
 });
 
+// Origin lock (Features:CloudflareOnly, off by default) and the real client IP behind Cloudflare.
+app.UseCloudflareOriginLock();
+
+// Empty error responses (unknown route, wrong method, body too large) get the same problem body.
+app.UseStatusCodePages(async statusContext =>
+{
+    var http = statusContext.HttpContext;
+    if (http.Response.StatusCode >= 400 && http.Response.ContentType is null && !http.Response.HasStarted)
+        await Problems.WriteAsync(http, http.Response.StatusCode, Problems.DefaultMessage(http.Response.StatusCode));
+});
+
 if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger:Enabled"))
 {
     app.UseSwagger();
@@ -201,8 +260,9 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("Swagger
 
 app.UseHttpsRedirection();
 app.UseCors(corsPolicyName);
-app.UseRateLimiter();
+// Authentication first so rate limits can count writes per signed-in user; it only reads the token.
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 
 app.MapControllers();
