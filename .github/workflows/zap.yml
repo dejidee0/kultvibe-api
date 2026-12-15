@@ -34,7 +34,7 @@ jobs:
       MSSQL_SA_PASSWORD: Kv-zap-${{ github.run_id }}-${{ github.run_attempt }}-Aa1!
     services:
       mssql:
-        image: mcr.microsoft.com/mssql/server@sha256:f30bcdd9ede0bc9edcea5423ce88a9aa1d67dd9ff91d0fd69b137a902b27acbb
+        image: mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
         env:
           ACCEPT_EULA: "Y"
           MSSQL_SA_PASSWORD: Kv-zap-${{ github.run_id }}-${{ github.run_attempt }}-Aa1!
