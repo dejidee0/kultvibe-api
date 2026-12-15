@@ -219,6 +219,10 @@ catch
 
 app.UseWhen(context => context.Request.Path.StartsWithSegments("/.well-known"), branch =>
 {
+    // G3: RFC 9116 security contact, served from code (deploys never touch the .well-known folder).
+    branch.Use((context, next) => context.Request.Path.Equals(SecurityTxt.Path, StringComparison.OrdinalIgnoreCase)
+        ? SecurityTxt.WriteAsync(context)
+        : next());
     if (wellKnownFiles is not null)
     {
         branch.UseStaticFiles(new StaticFileOptions
