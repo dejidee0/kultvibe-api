@@ -80,7 +80,8 @@ jobs:
           test -s zap/api-active.json
 
       - name: Gate (High fails, Medium listed)
-        run: bash .github/zap-gate.sh zap/api-active.json "Active scan: CI-local API"
+        run: |
+          bash .github/zap-gate.sh zap/api-active.json "Active scan (CI-local API)"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
