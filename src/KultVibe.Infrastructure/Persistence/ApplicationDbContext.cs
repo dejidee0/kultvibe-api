@@ -43,6 +43,18 @@ public class ApplicationDbContext : DbContext
     public DbSet<KultVibe.Domain.Admin.AiBudget> AiBudgets => Set<KultVibe.Domain.Admin.AiBudget>();
     public DbSet<KultVibe.Domain.Admin.SmsDeliveryEvent> SmsDeliveryEvents => Set<KultVibe.Domain.Admin.SmsDeliveryEvent>();
 
+    // Tournament engine (Phase 3, Prompt 6)
+    public DbSet<KultVibe.Domain.Compete.Organisation> Organisations => Set<KultVibe.Domain.Compete.Organisation>();
+    public DbSet<KultVibe.Domain.Compete.OrganisationMember> OrganisationMembers => Set<KultVibe.Domain.Compete.OrganisationMember>();
+    public DbSet<KultVibe.Domain.Compete.RefereeScope> RefereeScopes => Set<KultVibe.Domain.Compete.RefereeScope>();
+    public DbSet<KultVibe.Domain.Compete.TournamentEntry> TournamentEntries => Set<KultVibe.Domain.Compete.TournamentEntry>();
+    public DbSet<KultVibe.Domain.Compete.TournamentEntryMember> TournamentEntryMembers => Set<KultVibe.Domain.Compete.TournamentEntryMember>();
+    public DbSet<KultVibe.Domain.Compete.TournamentMatch> TournamentMatches => Set<KultVibe.Domain.Compete.TournamentMatch>();
+    public DbSet<KultVibe.Domain.Compete.MatchSubmission> MatchSubmissions => Set<KultVibe.Domain.Compete.MatchSubmission>();
+    public DbSet<KultVibe.Domain.Compete.MatchEvidence> MatchEvidence => Set<KultVibe.Domain.Compete.MatchEvidence>();
+    public DbSet<KultVibe.Domain.Compete.MatchFlag> MatchFlags => Set<KultVibe.Domain.Compete.MatchFlag>();
+    public DbSet<KultVibe.Domain.Compete.Dispute> Disputes => Set<KultVibe.Domain.Compete.Dispute>();
+
     // Phase 3+: Transactions, ...
     // Each phase adds its DbSets here plus a matching IEntityTypeConfiguration in Persistence/Configurations.
 
