@@ -180,4 +180,5 @@ public class Match
 }
 
 /// <summary>Raised when a result is recorded. Notifications and achievements subscribe.</summary>
-public sealed record MatchConfirmed(Guid MatchId, string Game, Guid WinnerId, Guid LoserId, int WinnerDelta, int LoserDelta, Guid? TournamentId, bool IsReversal);
+/// <param name="FromEngine">Raised by the tournament engine, which sends its own match-card notifications.</param>
+public sealed record MatchConfirmed(Guid MatchId, string Game, Guid WinnerId, Guid LoserId, int WinnerDelta, int LoserDelta, Guid? TournamentId, bool IsReversal, bool FromEngine = false);

@@ -42,8 +42,12 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
     public ShiftableClock Clock { get; } = new();
     public FakeSmsSender Sms { get; } = new();
     public FakeNotificationEmailSender NotificationEmail { get; } = new();
+    public FakeEvidenceStore Evidence { get; } = new();
 
     public string ConnectionString => $"{ServerConnection};Database={DatabaseName}";
+
+    /// <summary>Production mode for engine events (queued, delivered by the hosted service). Load tests only.</summary>
+    protected virtual bool BackgroundEngineEvents => false;
 
     /// <summary>Extra settings for subclasses (e.g. OAuth switched on).</summary>
     protected virtual IDictionary<string, string?> Settings => new Dictionary<string, string?>();
@@ -62,6 +66,13 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
         builder.UseSetting("DataProtection:KeysPath", Path.Combine(Path.GetTempPath(), "kultvibe-tests-keys", DatabaseName));
         // Reminders are exercised directly by a test, not by the background timer.
         builder.UseSetting("Jobs:TournamentReminders", "false");
+        // The tournament clock is ticked directly by tests (TournamentClock.RunOnceAsync).
+        builder.UseSetting("Jobs:TournamentClock", "false");
+        // Engine notifications are delivered inline in tests so assertions see them at once.
+        builder.UseSetting("Engine:BackgroundEvents", BackgroundEngineEvents ? "true" : "false");
+        // Every engine format is exercised in tests, including those switched off in production.
+        builder.UseSetting("Features:Formats:RoundRobin", "true");
+        builder.UseSetting("Features:Formats:GroupStage", "true");
         foreach (var (key, value) in Settings) builder.UseSetting(key, value);
 
         builder.ConfigureServices(services =>
@@ -78,6 +89,9 @@ public class KultVibeApiFactory : WebApplicationFactory<Program>
             services.AddSingleton<INotificationEmailSender>(NotificationEmail);
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Clock);
+            // Never call Cloudinary: evidence uploads are simulated.
+            services.RemoveAll<KultVibe.Application.Compete.IEvidenceStore>();
+            services.AddSingleton<KultVibe.Application.Compete.IEvidenceStore>(Evidence);
             // Lets each test act from its own IP so per-IP rate limits do not leak between tests.
             services.AddSingleton<IStartupFilter, TestClientIpStartupFilter>();
         });

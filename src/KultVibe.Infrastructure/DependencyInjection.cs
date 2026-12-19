@@ -7,6 +7,7 @@ using KultVibe.Domain.Compete;
 using KultVibe.Infrastructure.Admin;
 using KultVibe.Infrastructure.Common;
 using KultVibe.Infrastructure.Compete;
+using KultVibe.Infrastructure.Compete.Engine;
 using KultVibe.Infrastructure.ExternalServices.Sms;
 using KultVibe.Infrastructure.Profiles;
 using KultVibe.Application.Interfaces;
@@ -67,6 +68,7 @@ public static class DependencyInjection
         services.AddHttpClient<INotificationEmailSender, BrevoNotificationEmailSender>();
         services.AddScoped<INotificationService, NotificationService>();
         services.AddScoped<IAchievementService, AchievementService>();
+        services.AddScoped<IDomainEventHandler<AchievementUnlocked>, AchievementUnlockedHandler>();
         services.AddScoped<IAccountLifecycle, AccountLifecycle>();
         services.AddScoped<IReferralService, ReferralService>();
         services.AddScoped<IRankService, RankService>();
@@ -81,6 +83,8 @@ public static class DependencyInjection
         services.Configure<CloudinaryOptions>(configuration.GetSection(CloudinaryOptions.SectionName));
         services.AddHttpClient<IAvatarService, CloudinaryAvatarService>(c => c.Timeout = TimeSpan.FromSeconds(15));
         services.AddHttpClient<ISponsorLogoService, CloudinarySponsorLogoService>(c => c.Timeout = TimeSpan.FromSeconds(15));
+        // Tournament engine (Prompt 6): lifecycle, brackets, match flow, disputes, organisations, referees.
+        services.AddCompeteEngine();
         services.AddScoped<IAdminService, AdminService>();
         services.AddScoped<IAiBudgetGuard, AiBudgetGuard>();
         services.AddScoped<KultVibe.Infrastructure.Admin.SecuritySettingsService>();

@@ -35,6 +35,7 @@ public static class AnonymousEndpoints
         ["GET api/tournaments"] = "public tournament list",
         ["GET api/tournaments/featured"] = "homepage banner",
         ["GET api/tournaments/{id:guid}"] = "public tournament page (community link only for registered players)",
+        ["GET api/tournaments/{id:guid}/bracket"] = "public live bracket (entries, scores, standings; drafts 404 unless you run them)",
         ["GET api/leaderboards"] = "public leaderboard",
         ["GET api/leaderboards/cities"] = "city rivalry board",
         ["GET api/leaderboards/recruiters"] = "top recruiters board",

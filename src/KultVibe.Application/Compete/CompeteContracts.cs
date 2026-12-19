@@ -121,7 +121,7 @@ public sealed class TournamentFilter
 {
     public string? Game { get; init; }
     public string? Format { get; init; }
-    /// <summary>open, upcoming (open or in progress), completed, all. Default upcoming.</summary>
+    /// <summary>open, upcoming (published, registration closed, check-in or live), live, completed, all. Default upcoming.</summary>
     public string? Status { get; init; }
     public string? City { get; init; }
     public int Page { get; init; } = 1;
@@ -307,6 +307,8 @@ public interface ITournamentService
     Task<PagedResult<TournamentListItemDto>> ListAsync(TournamentFilter filter, CancellationToken ct = default);
     Task<TournamentDetailDto> GetAsync(Guid id, Guid? viewerId, CancellationToken ct = default);
     Task<TournamentDetailDto> RegisterAsync(Guid id, Guid userId, CancellationToken ct = default);
+    /// <summary>Prompt 6: squads register with a team (the captain picks the players).</summary>
+    Task<TournamentDetailDto> RegisterEntryAsync(Guid id, Guid userId, RegisterEntryRequest? request, CancellationToken ct = default);
     Task WithdrawAsync(Guid id, Guid userId, CancellationToken ct = default);
     Task<MyTournamentDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     Task<TournamentDetailDto> CreateAsync(SaveTournamentRequest request, AdminActor actor, CancellationToken ct = default);

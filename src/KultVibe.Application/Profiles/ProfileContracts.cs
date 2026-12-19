@@ -191,9 +191,18 @@ public interface IAchievementService
     Task<AchievementDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     /// <summary>Records newly completed achievements and notifies the user.</summary>
     Task EvaluateAsync(Guid userId, CancellationToken ct = default);
+    /// <summary>
+    /// Records newly completed achievements for several users inside the caller's transaction (metrics in a
+    /// few batched queries) without notifying. The caller publishes the returned <see cref="AchievementUnlocked"/>
+    /// events after it commits.
+    /// </summary>
+    Task<IReadOnlyList<AchievementUnlocked>> RecordAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default);
     /// <summary>After an admin correction: removes the given achievements if the user no longer qualifies.</summary>
     Task RevokeUnearnedAsync(Guid userId, IReadOnlyCollection<string> keys, CancellationToken ct = default);
 }
+
+/// <summary>An achievement recorded inside another module's transaction; its notification follows the commit.</summary>
+public sealed record AchievementUnlocked(Guid UserId, string Key, string Name, string Description);
 
 // ---- Referrals ----
 
@@ -249,6 +258,9 @@ public interface INotificationService
 {
     /// <summary>Stores an in-app notification, pushes NotificationReceived, and optionally emails it.</summary>
     Task NotifyAsync(Guid userId, string type, string title, string? body, string? link, bool email = false, CancellationToken ct = default);
+    /// <summary>In-app notification plus the J9 match email.</summary>
+    Task NotifyMatchAsync(Guid userId, string type, string title, string? body, string link, Common.MatchEmailCard card, CancellationToken ct = default)
+        => NotifyAsync(userId, type, title, body, link, true, ct);
     Task<PagedResult<NotificationDto>> ListAsync(Guid userId, bool unreadOnly, PageQuery page, CancellationToken ct = default);
     Task<int> UnreadCountAsync(Guid userId, CancellationToken ct = default);
     Task MarkReadAsync(Guid userId, Guid id, CancellationToken ct = default);

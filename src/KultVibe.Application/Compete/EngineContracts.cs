@@ -623,6 +623,8 @@ public sealed class RegisterEntryRequest
 {
     public Guid? TeamId { get; init; }
     public Guid[]? MemberIds { get; init; }
+    /// <summary>Alternative to MemberIds: the players' handles (the web never sees user ids).</summary>
+    public string[]? MemberHandles { get; init; }
 }
 
 /// <summary>Per-format switches (Features:Formats:{Name}). Single elimination is always on.</summary>
