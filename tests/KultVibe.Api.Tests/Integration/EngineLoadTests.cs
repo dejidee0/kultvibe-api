@@ -1,20 +1,82 @@
+using System.Data.Common;
 using System.Diagnostics;
 using KultVibe.Api.Tests.Infrastructure;
 using KultVibe.Application.Common;
 using KultVibe.Application.Compete;
 using KultVibe.Domain.Compete;
 using KultVibe.Domain.Identity;
+using KultVibe.Infrastructure.Compete.Engine;
 using KultVibe.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit.Abstractions;
 
 namespace KultVibe.Api.Tests.Integration;
 
-/// <summary>Engine events delivered in the background, as in production.</summary>
+/// <summary>Engine events delivered in the background, as in production, with foreground database time measured.</summary>
 public sealed class BackgroundEventsFactory : KultVibeApiFactory
 {
     protected override bool BackgroundEngineEvents => true;
+
+    public ForegroundCommands Commands { get; } = new();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+        builder.ConfigureServices(services =>
+        {
+            // The production registration (SQL Server with retries) plus a counter; nothing else changes.
+            services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
+            services.AddDbContext<ApplicationDbContext>(o => o
+                .UseSqlServer(ConnectionString, sql => sql.EnableRetryOnFailure(3))
+                .AddInterceptors(Commands));
+        });
+    }
+}
+
+/// <summary>Counts database commands (and their time) issued from the measured flow only, not background delivery.</summary>
+public sealed class ForegroundCommands : DbCommandInterceptor
+{
+    public static readonly AsyncLocal<bool> Measuring = new();
+    private long _count;
+    private long _ticks;
+
+    public long Count => Interlocked.Read(ref _count);
+    public TimeSpan Time => TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
+
+    public void Reset()
+    {
+        Interlocked.Exchange(ref _count, 0);
+        Interlocked.Exchange(ref _ticks, 0);
+    }
+
+    private void Add(TimeSpan duration)
+    {
+        if (!Measuring.Value) return;
+        Interlocked.Increment(ref _count);
+        Interlocked.Add(ref _ticks, duration.Ticks);
+    }
+
+    public override ValueTask<DbDataReader> ReaderExecutedAsync(DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+    {
+        Add(eventData.Duration);
+        return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
+    }
+
+    public override ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        Add(eventData.Duration);
+        return base.NonQueryExecutedAsync(command, eventData, result, cancellationToken);
+    }
+
+    public override ValueTask<object?> ScalarExecutedAsync(DbCommand command, CommandExecutedEventData eventData, object? result, CancellationToken cancellationToken = default)
+    {
+        Add(eventData.Duration);
+        return base.ScalarExecutedAsync(command, eventData, result, cancellationToken);
+    }
 }
 
 public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
@@ -28,13 +90,18 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
     }
 
     /// <summary>
-    /// F load check: draw 128 entries and advance one full round (64 confirmed results with ELO, history,
-    /// achievements and audit, each in its own transaction) in under 2 seconds. Notifications follow in the background.
+    /// F load check: draw 128 entries, then advance one full round (64 confirmed results with ELO, history,
+    /// achievements and audit, each in its own scope and transaction, as separate requests would be) in under
+    /// 2 seconds of engine time. Notifications are delivered in the background as in production; the draw's
+    /// fan-out (a "you are live" notice for 128 players and 64 match-ready notices) drains before the round is
+    /// timed, since real results arrive only after matches are played. Each result's own notifications still
+    /// run alongside the round.
     /// </summary>
     [Fact]
     public async Task Draws_128_and_advances_a_full_round_in_under_two_seconds()
     {
         var actor = new AdminActor(null, null);
+        var queue = _f.Services.GetRequiredService<EngineEventQueue>();
         // Warm up EF query compilation and the connection pool on a separate 4-entry tournament through the same
         // draw and result paths: first-query compilation is a one-off per process, not the engine's cost.
         var warmId = await SeedAsync(4);
@@ -46,24 +113,65 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
                 .FirstAsync(m => m.TournamentId == warmId && m.Round == 1);
             await e0.ApplyResultAsync(first.Id, first.EntryAId, MatchStatus.Confirmed, 2, 0, false, actor);
         }
+        await DrainAsync(queue);
 
         var tid = await SeedAsync(128);
-        using var scope = _f.Services.CreateScope();
-        var engine = scope.ServiceProvider.GetRequiredService<ITournamentEngine>();
-        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        _f.Commands.Reset();
+        ForegroundCommands.Measuring.Value = true;
         var watch = Stopwatch.StartNew();
-        await engine.GoLiveAsync(tid, actor);
-        var drawn = watch.Elapsed;
-        var round = await db.TournamentMatches.AsNoTracking().Where(m => m.TournamentId == tid && m.Round == 1).ToListAsync();
+        using (var scope = _f.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<ITournamentEngine>().GoLiveAsync(tid, actor);
+        var draw = watch.Elapsed;
+        ForegroundCommands.Measuring.Value = false;
+        var drawCommands = (_f.Commands.Count, _f.Commands.Time);
+        var fanOut = await DrainAsync(queue);
+
+        List<TournamentMatch> round;
+        using (var read = _f.Services.CreateScope())
+            round = await read.ServiceProvider.GetRequiredService<ApplicationDbContext>().TournamentMatches.AsNoTracking()
+                .Where(m => m.TournamentId == tid && m.Round == 1).ToListAsync();
         Assert.Equal(64, round.Count);
-        foreach (var m in round) await engine.ApplyResultAsync(m.Id, m.EntryAId, MatchStatus.Confirmed, 2, 0, false, actor);
-        watch.Stop();
-        _out.WriteLine($"Draw {drawn.TotalMilliseconds:F0} ms, draw + round {watch.Elapsed.TotalMilliseconds:F0} ms");
-        Assert.Equal(32, await db.TournamentMatches.CountAsync(m => m.TournamentId == tid && m.Round == 2 && m.Status == MatchStatus.Ready));
-        Assert.Equal(64, await db.Matches.CountAsync(m => m.TournamentId == tid));
+
+        _f.Commands.Reset();
+        ForegroundCommands.Measuring.Value = true;
+        watch.Restart();
+        foreach (var m in round)
+        {
+            using var request = _f.Services.CreateScope();
+            await request.ServiceProvider.GetRequiredService<ITournamentEngine>().ApplyResultAsync(m.Id, m.EntryAId, MatchStatus.Confirmed, 2, 0, false, actor);
+        }
+        var advance = watch.Elapsed;
+        ForegroundCommands.Measuring.Value = false;
+        var roundCommands = (_f.Commands.Count, _f.Commands.Time);
+        var tail = await DrainAsync(queue);
+
+        var total = draw + advance;
+        _out.WriteLine($"Draw {draw.TotalMilliseconds:F0} ms ({drawCommands.Count} commands, {drawCommands.Time.TotalMilliseconds:F0} ms in the database)");
+        _out.WriteLine($"Round of 64 results {advance.TotalMilliseconds:F0} ms ({roundCommands.Count / 64.0:F1} commands and {roundCommands.Time.TotalMilliseconds / 64:F1} ms in the database per result)");
+        _out.WriteLine($"Draw + round {total.TotalMilliseconds:F0} ms; background delivery: draw fan-out {fanOut.TotalMilliseconds:F0} ms, round {tail.TotalMilliseconds:F0} ms after the last result");
+
+        using (var check = _f.Services.CreateScope())
+        {
+            var db = check.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            Assert.Equal(32, await db.TournamentMatches.CountAsync(m => m.TournamentId == tid && m.Round == 2 && m.Status == MatchStatus.Ready));
+            Assert.Equal(64, await db.Matches.CountAsync(m => m.TournamentId == tid));
+            Assert.Equal(128, await db.EloHistory.CountAsync(h => db.Matches.Any(x => x.Id == h.MatchId && x.TournamentId == tid)));
+        }
         // The budget is for CI hardware (GitHub sets CI=true); a developer machine only reports the time.
         if (string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase))
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"Draw and one round took {watch.Elapsed.TotalMilliseconds:F0} ms");
+            Assert.True(total < TimeSpan.FromSeconds(2), $"Draw and one round took {total.TotalMilliseconds:F0} ms");
+    }
+
+    /// <summary>Waits for background delivery to finish; returns how long that took.</summary>
+    private static async Task<TimeSpan> DrainAsync(EngineEventQueue queue)
+    {
+        var watch = Stopwatch.StartNew();
+        while (queue.Pending > 0)
+        {
+            if (watch.Elapsed > TimeSpan.FromMinutes(3)) throw new TimeoutException($"{queue.Pending} engine events still queued");
+            await Task.Delay(25);
+        }
+        return watch.Elapsed;
     }
 
     /// <summary>A checked-in single-elimination tournament with <paramref name="count"/> fresh players, written directly.</summary>

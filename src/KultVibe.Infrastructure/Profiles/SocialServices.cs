@@ -11,6 +11,7 @@ using KultVibe.Infrastructure.Common;
 using KultVibe.Infrastructure.Persistence;
 using KultVibe.Shared.Wrappers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -313,18 +314,30 @@ public sealed class ReferralService : IReferralService
 
 public sealed class AchievementService : IAchievementService
 {
+    private const string DefinitionsKey = "achievements:definitions";
+    private static readonly AchievementMetric[] AllMetrics = Enum.GetValues<AchievementMetric>();
     private readonly ApplicationDbContext _db;
     private readonly INotificationService _notifications;
     private readonly TimeProvider _time;
+    private readonly IMemoryCache _cache;
 
-    public AchievementService(ApplicationDbContext db, INotificationService notifications, TimeProvider time)
+    public AchievementService(ApplicationDbContext db, INotificationService notifications, TimeProvider time, IMemoryCache cache)
     {
-        _db = db; _notifications = notifications; _time = time;
+        _db = db; _notifications = notifications; _time = time; _cache = cache;
+    }
+
+    /// <summary>The catalogue (seeded by migration, read on every result), cached for a few minutes.</summary>
+    private async Task<List<AchievementDefinition>> DefinitionsAsync(CancellationToken ct)
+    {
+        if (_cache.TryGetValue(DefinitionsKey, out List<AchievementDefinition>? cached) && cached is not null) return cached;
+        var defs = await _db.AchievementDefinitions.AsNoTracking().OrderBy(a => a.SortOrder).ToListAsync(ct);
+        _cache.Set(DefinitionsKey, defs, TimeSpan.FromMinutes(5));
+        return defs;
     }
 
     public async Task<AchievementDto[]> ForUserAsync(Guid userId, CancellationToken ct = default)
     {
-        var defs = await _db.AchievementDefinitions.AsNoTracking().OrderBy(a => a.SortOrder).ToListAsync(ct);
+        var defs = await DefinitionsAsync(ct);
         var done = await _db.UserAchievements.AsNoTracking().Where(a => a.UserId == userId).ToDictionaryAsync(a => a.AchievementKey, ct);
         var metrics = (await MetricsAsync(new List<Guid> { userId }, ct))[userId];
         return defs.Select(d =>
@@ -346,14 +359,19 @@ public sealed class AchievementService : IAchievementService
         foreach (var a in await RecordAsync(new[] { userId }, ct)) await AchievementUnlockedHandler.NotifyAsync(_notifications, a, ct);
     }
 
-    public async Task<IReadOnlyList<AchievementUnlocked>> RecordAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default)
+    public Task<IReadOnlyList<AchievementUnlocked>> RecordAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default)
+        => RecordAsync(userIds, AllMetrics, ct);
+
+    public async Task<IReadOnlyList<AchievementUnlocked>> RecordAsync(IReadOnlyCollection<Guid> userIds, IReadOnlyCollection<AchievementMetric> metricsToCheck, CancellationToken ct = default)
     {
         var ids = userIds.Distinct().ToList();
         if (ids.Count == 0) return Array.Empty<AchievementUnlocked>();
-        var defs = await _db.AchievementDefinitions.AsNoTracking().ToListAsync(ct);
-        var done = (await _db.UserAchievements.Where(a => ids.Contains(a.UserId)).Select(a => new { a.UserId, a.AchievementKey }).ToListAsync(ct))
+        var defs = (await DefinitionsAsync(ct)).Where(d => metricsToCheck.Contains(d.Metric)).ToList();
+        if (defs.Count == 0) return Array.Empty<AchievementUnlocked>();
+        var keys = defs.Select(d => d.Key).ToList();
+        var done = (await _db.UserAchievements.Where(a => ids.Contains(a.UserId) && keys.Contains(a.AchievementKey)).Select(a => new { a.UserId, a.AchievementKey }).ToListAsync(ct))
             .Select(a => (a.UserId, a.AchievementKey)).ToHashSet();
-        var metrics = await MetricsAsync(ids, ct);
+        var metrics = await MetricsAsync(ids, ct, defs.Select(d => d.Metric).ToHashSet());
         var earned = ids.SelectMany(u => defs.Where(d => !done.Contains((u, d.Key)) && metrics[u][d.Metric] >= d.Target)
             .Select(d => new AchievementUnlocked(u, d.Key, d.Name, d.Description))).ToList();
         if (earned.Count == 0) return earned;
@@ -376,26 +394,39 @@ public sealed class AchievementService : IAchievementService
 
     public async Task RevokeUnearnedAsync(Guid userId, IReadOnlyCollection<string> keys, CancellationToken ct = default)
     {
-        var defs = await _db.AchievementDefinitions.AsNoTracking().Where(d => keys.Contains(d.Key)).ToListAsync(ct);
+        var defs = (await DefinitionsAsync(ct)).Where(d => keys.Contains(d.Key)).ToList();
         if (defs.Count == 0) return;
-        var metrics = (await MetricsAsync(new List<Guid> { userId }, ct))[userId];
+        var metrics = (await MetricsAsync(new List<Guid> { userId }, ct, defs.Select(d => d.Metric).ToHashSet()))[userId];
         var lost = defs.Where(d => metrics[d.Metric] < d.Target).Select(d => d.Key).ToList();
         if (lost.Count == 0) return;
         await _db.UserAchievements.Where(a => a.UserId == userId && lost.Contains(a.AchievementKey)).ExecuteDeleteAsync(ct);
     }
 
-    /// <summary>Every metric for a set of users in four queries (results, registrations, referrals, placements).</summary>
-    private async Task<Dictionary<Guid, Dictionary<AchievementMetric, int>>> MetricsAsync(List<Guid> ids, CancellationToken ct)
+    /// <summary>
+    /// Metrics for a set of users in at most four queries (results, registrations, referrals, placements); only the
+    /// queries behind <paramref name="needed"/> run (all when null). Metrics not asked for read as 0.
+    /// </summary>
+    private async Task<Dictionary<Guid, Dictionary<AchievementMetric, int>>> MetricsAsync(List<Guid> ids, CancellationToken ct, IReadOnlySet<AchievementMetric>? needed = null)
     {
-        var matches = await CompeteQueries.LiveMatches(_db).Where(m => ids.Contains(m.PlayerAId) || ids.Contains(m.PlayerBId))
-            .Select(m => new { m.PlayerAId, m.PlayerBId, m.WinnerId, m.PlayedAt }).ToListAsync(ct);
-        var joined = await _db.TournamentRegistrations.Where(r => ids.Contains(r.UserId)).GroupBy(r => r.UserId)
-            .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
-        var referrals = await _db.Referrals.Where(r => ids.Contains(r.ReferrerUserId) && r.ConvertedAt != null).GroupBy(r => r.ReferrerUserId)
-            .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
-        var placements = await _db.TournamentPlacements.Where(p => ids.Contains(p.UserId))
-            .Select(p => new { p.UserId, p.Place, Title = _db.Tournaments.Where(t => t.Id == p.TournamentId).Select(t => t.Title).FirstOrDefault() })
-            .ToListAsync(ct);
+        bool Needs(params AchievementMetric[] m) => needed is null || m.Any(needed.Contains);
+        var matches = Needs(AchievementMetric.MatchesPlayed, AchievementMetric.MatchesWon, AchievementMetric.StreakDays)
+            ? (await CompeteQueries.LiveMatches(_db).Where(m => ids.Contains(m.PlayerAId) || ids.Contains(m.PlayerBId))
+                .Select(m => new { m.PlayerAId, m.PlayerBId, m.WinnerId, m.PlayedAt }).ToListAsync(ct))
+                .Select(m => (m.PlayerAId, m.PlayerBId, m.WinnerId, m.PlayedAt)).ToList()
+            : new List<(Guid PlayerAId, Guid PlayerBId, Guid WinnerId, DateTime PlayedAt)>();
+        var joined = Needs(AchievementMetric.TournamentsJoined)
+            ? await _db.TournamentRegistrations.Where(r => ids.Contains(r.UserId)).GroupBy(r => r.UserId)
+                .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct)
+            : new Dictionary<Guid, int>();
+        var referrals = Needs(AchievementMetric.Referrals)
+            ? await _db.Referrals.Where(r => ids.Contains(r.ReferrerUserId) && r.ConvertedAt != null).GroupBy(r => r.ReferrerUserId)
+                .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct)
+            : new Dictionary<Guid, int>();
+        var placements = Needs(AchievementMetric.TournamentPodiums, AchievementMetric.TournamentWins, AchievementMetric.FoundersCupWins)
+            ? (await _db.TournamentPlacements.Where(p => ids.Contains(p.UserId))
+                .Select(p => new { p.UserId, p.Place, Title = _db.Tournaments.Where(t => t.Id == p.TournamentId).Select(t => t.Title).FirstOrDefault() })
+                .ToListAsync(ct)).Select(p => (p.UserId, p.Place, p.Title)).ToList()
+            : new List<(Guid UserId, int Place, string? Title)>();
         var today = Streaks.LagosDay(_time.GetUtcNow().UtcDateTime);
         var result = new Dictionary<Guid, Dictionary<AchievementMetric, int>>();
         foreach (var id in ids)

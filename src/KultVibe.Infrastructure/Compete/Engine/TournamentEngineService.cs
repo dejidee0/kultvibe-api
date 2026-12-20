@@ -4,6 +4,7 @@ using KultVibe.Application.Compete;
 using KultVibe.Application.Profiles;
 using KultVibe.Domain.Compete;
 using KultVibe.Domain.Exceptions;
+using KultVibe.Domain.Profiles;
 using KultVibe.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -318,11 +319,16 @@ public sealed class TournamentEngineService : ITournamentEngine
         var post = new List<object>();
         var completedTournament = (Guid?)null;
         var strategy = _db.Database.CreateExecutionStrategy();
+        try
+        {
         await strategy.ExecuteAsync(async () =>
         {
             post.Clear();
             completedTournament = null;
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            // A failed save aborts the whole transaction, so the result's own writes need no savepoint (one round trip
+            // fewer per result); achievements below switch it back on because they may clash and roll back alone.
+            _db.Database.AutoSavepointsEnabled = false;
             // Serialises rating updates (shared with admin-recorded results) and bracket moves.
             await _db.Database.ExecuteSqlRawAsync("EXEC sp_getapplock @Resource = 'kv-ratings', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000", ct);
             var current = await _db.TournamentMatches.AsNoTracking().FirstOrDefaultAsync(m => m.Id == matchId, ct) ?? throw new NotFoundException("Match not found");
@@ -342,7 +348,7 @@ public sealed class TournamentEngineService : ITournamentEngine
             var m = matches.Single(x => x.Id == matchId);
             m.ResultAppliedAt = Now;
 
-            var sides = await EngineQueries.PlayersAsync(_db, new[] { m.EntryAId, m.EntryBId }.Where(x => x is not null).Select(x => x!.Value).ToArray(), ct);
+            var sides = await EngineQueries.PlayersAsync(_db, entries, new[] { m.EntryAId, m.EntryBId }.Where(x => x is not null).Select(x => x!.Value).ToArray(), ct);
             // Walkovers, uncontested results and double disqualifications never change ELO.
             var elo = status is MatchStatus.Confirmed or MatchStatus.Ruled && !uncontested && winnerEntryId is not null
                 ? await WriteRatingsAsync(t, m, sides, matches, actor, ct)
@@ -350,6 +356,9 @@ public sealed class TournamentEngineService : ITournamentEngine
 
             var byId = entries.ToDictionary(e => e.Id);
             var affected = sides.Values.SelectMany(x => x).ToHashSet();
+            // Only what this result can change: match counts and streaks when result rows were written, podiums when it ends.
+            var metrics = new HashSet<AchievementMetric>();
+            if (elo.Count > 0) metrics.UnionWith(AchievementMetrics.Matches);
             foreach (var ev in engine.Events)
             {
                 switch (ev)
@@ -364,6 +373,7 @@ public sealed class TournamentEngineService : ITournamentEngine
                     case BracketFinished f:
                         var placed = await CompleteAsync(t, engine, f, byId, actor, post, ct);
                         foreach (var u in placed) affected.Add(u);
+                        metrics.UnionWith(AchievementMetrics.Placements);
                         completedTournament = t.Id;
                         break;
                 }
@@ -374,9 +384,10 @@ public sealed class TournamentEngineService : ITournamentEngine
                 elo = elo.Select(x => new { x.WinnerId, x.WinnerDelta, x.LoserId, x.LoserDelta }),
             }, actor.Ip);
             await _db.SaveChangesAsync(ct);
+            _db.Database.AutoSavepointsEnabled = true;
             // Streaks are derived from the result rows written above; achievements are recorded in the same
             // transaction (batched for every affected player) and announced after the commit.
-            var unlocked = await _achievements.RecordAsync(affected, ct);
+            var unlocked = metrics.Count > 0 ? await _achievements.RecordAsync(affected, metrics, ct) : Array.Empty<AchievementUnlocked>();
             await tx.CommitAsync(ct);
 
             post.InsertRange(0, elo);
@@ -385,6 +396,8 @@ public sealed class TournamentEngineService : ITournamentEngine
             if (status is MatchStatus.Walkover or MatchStatus.DoubleDisqualified || uncontested) post.Add(new WalkoverAwarded(t.Id, m.Id, winnerEntryId));
             if (status == MatchStatus.Confirmed && !uncontested) post.Add(new MatchAutoConfirmed(t.Id, m.Id, false));
         });
+        }
+        finally { _db.Database.AutoSavepointsEnabled = true; }
 
         foreach (var e in post)
         {
@@ -431,8 +444,13 @@ public sealed class TournamentEngineService : ITournamentEngine
         var losers = players[loserId];
         if (winners.Count == 0 || losers.Count == 0) return new List<MatchConfirmed>();
         var everyone = winners.Concat(losers).ToList();
-        var users = await _db.Users.AsNoTracking().IgnoreAutoIncludes().Where(u => everyone.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
-        var ratings = await _db.PlayerRatings.Where(r => r.Game == t.Game && everyone.Contains(r.UserId)).ToDictionaryAsync(r => r.UserId, ct);
+        // Home city (for regional boards) and the tracked rating row in one round trip.
+        var game = t.Game;
+        var rows = await _db.Users.IgnoreAutoIncludes().Where(u => everyone.Contains(u.Id))
+            .Select(u => new { u.Id, u.City, u.Region, Rating = _db.PlayerRatings.FirstOrDefault(r => r.UserId == u.Id && r.Game == game) })
+            .ToListAsync(ct);
+        var users = rows.ToDictionary(r => r.Id, r => (r.City, r.Region));
+        var ratings = rows.Where(r => r.Rating is not null).ToDictionary(r => r.Id, r => r.Rating!);
         PlayerRating Rating(Guid id)
         {
             if (ratings.TryGetValue(id, out var r)) return r;
@@ -479,11 +497,11 @@ public sealed class TournamentEngineService : ITournamentEngine
         void History(Guid userId, Match row)
         {
             var before = Rating(userId).Elo;
-            users.TryGetValue(userId, out var u);
+            var u = users.TryGetValue(userId, out var home) ? home : default;
             _db.EloHistory.Add(new EloHistory
             {
                 UserId = userId, Game = t.Game, MatchId = row.Id, Before = before, After = before + delta[userId], Delta = delta[userId],
-                City = u?.City, Region = u?.Region, CreatedAt = Now,
+                City = u.City, Region = u.Region, CreatedAt = Now,
             });
         }
     }

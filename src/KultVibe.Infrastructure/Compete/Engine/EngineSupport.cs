@@ -98,6 +98,18 @@ public static class EngineQueries
         return result;
     }
 
+    /// <summary>
+    /// As <see cref="PlayersAsync(ApplicationDbContext, IReadOnlyCollection{Guid}, CancellationToken)"/>, using entries the
+    /// caller already loaded: solo entries (a player, no squad) need no query; squads still read their members.
+    /// </summary>
+    public static Task<Dictionary<Guid, List<Guid>>> PlayersAsync(ApplicationDbContext db, IReadOnlyCollection<TournamentEntry> loaded, IReadOnlyCollection<Guid> entryIds, CancellationToken ct)
+    {
+        var byId = loaded.ToDictionary(e => e.Id);
+        var ids = entryIds.Distinct().ToList();
+        if (ids.Any(id => !byId.TryGetValue(id, out var e) || e.UserId is null || e.TeamId is not null)) return PlayersAsync(db, ids, ct);
+        return Task.FromResult(ids.ToDictionary(id => id, id => new List<Guid> { byId[id].UserId!.Value }));
+    }
+
     /// <summary>The viewer's entry ids (solo, captain or squad member) in the given tournaments.</summary>
     public static async Task<List<TournamentEntry>> EntriesForUserAsync(ApplicationDbContext db, Guid userId, Guid? tournamentId, CancellationToken ct)
     {

@@ -29,10 +29,12 @@ public class MassAssignmentTests : IClassFixture<KultVibeApiFactory>
         "UserId", "Id", "IsPrivileged", "TokensValidAfter", "DeletedAt", "ReferralCodeOwner", "MfaEnabled",
     };
 
-    /// <summary>Admin-only bodies that legitimately carry one of the names above (reviewed).</summary>
+    /// <summary>Bodies that legitimately carry one of the names above, each reviewed: who may send it and what the server allows.</summary>
     private static readonly Dictionary<Type, string> AdminOnly = new()
     {
         [typeof(KultVibe.Application.Admin.RoleRequest)] = "POST /api/admin/users/{id}/roles: granting roles is the admin's job",
+        [typeof(KultVibe.Application.Compete.OrgMemberRequest)] =
+            "POST /api/orgs/{slug}/members: organisation owner only; Role is the organisation role and the server accepts only TournamentAdmin or Caster (never Owner, never a platform role)",
     };
 
     [Fact]
