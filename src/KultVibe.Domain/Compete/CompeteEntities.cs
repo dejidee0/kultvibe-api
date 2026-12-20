@@ -90,7 +90,7 @@ public class Tournament : BaseEntity
     /// <summary>Mobile, Console or PC.</summary>
     public string? Platform { get; set; }
     public DateTime? CheckInAt { get; set; }
-    /// <summary>Prize lines as typed, one per line ("1st: ₦50,000").</summary>
+    /// <summary>Prize lines as typed, one per line ("1st: ₦500,000").</summary>
     public string? PrizeBreakdown { get; set; }
     /// <summary>WhatsApp or Discord group. Only registered players and admins see it.</summary>
     public string? CommunityLink { get; set; }

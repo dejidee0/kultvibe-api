@@ -89,6 +89,7 @@ public static class DependencyInjection
         services.AddScoped<IAiBudgetGuard, AiBudgetGuard>();
         services.AddScoped<KultVibe.Infrastructure.Admin.SecuritySettingsService>();
         services.AddScoped<KultVibe.Application.Admin.ISecuritySettings>(sp => sp.GetRequiredService<KultVibe.Infrastructure.Admin.SecuritySettingsService>());
+        services.AddScoped<KultVibe.Application.Admin.IDisplayThresholds, KultVibe.Infrastructure.Admin.DisplayThresholdsService>();
         services.AddScoped<KultVibe.Application.Admin.ISmsBudget, KultVibe.Infrastructure.Admin.SmsBudget>();
         services.AddSingleton<ISecurityAlerts, KultVibe.Infrastructure.Admin.SecurityAlerts>();
 

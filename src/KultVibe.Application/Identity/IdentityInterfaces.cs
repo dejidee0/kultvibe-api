@@ -187,6 +187,13 @@ public sealed class PublicConfigDto
     public bool OAuthDiscord { get; init; }
     /// <summary>Forms must send a Cloudflare Turnstile token (X-Turnstile-Token header).</summary>
     public bool Turnstile { get; init; }
+    /// <summary>Tournament formats organisers may pick (Features:Formats:*). Single elimination is always on.</summary>
+    public string[] EnabledFormats { get; init; } = [];
+    /// <summary>
+    /// Public stat block → the count it must reach before the real number is shown (Admin → Display).
+    /// Below it the page shows qualitative copy. Real figures are never inflated.
+    /// </summary>
+    public Dictionary<string, int> StatThresholds { get; init; } = new();
 }
 
 /// <summary>Who may use accounts right now (Closed / Preview allow-list / Open).</summary>

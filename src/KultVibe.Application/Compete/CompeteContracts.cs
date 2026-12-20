@@ -190,7 +190,7 @@ public sealed class TournamentDetailDto
     public MatchSummaryDto[] Matches { get; init; } = Array.Empty<MatchSummaryDto>();
     public string? Platform { get; init; }
     public DateTime? CheckInAt { get; init; }
-    /// <summary>Prize lines ("1st: ₦50,000").</summary>
+    /// <summary>Prize lines ("1st: ₦500,000").</summary>
     public string[] PrizeBreakdown { get; init; } = Array.Empty<string>();
     /// <summary>Group link: only for registered players and admins, null for everyone else.</summary>
     public string? CommunityLink { get; init; }
