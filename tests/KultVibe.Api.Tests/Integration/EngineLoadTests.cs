@@ -32,7 +32,7 @@ public sealed class BackgroundEventsFactory : KultVibeApiFactory
             services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
             services.AddDbContext<ApplicationDbContext>(o => o
                 .UseSqlServer(ConnectionString, sql => sql.EnableRetryOnFailure(3))
-                .AddInterceptors(Commands));
+                .AddInterceptors(Commands, Commands.Transactions));
         });
     }
 }
@@ -47,10 +47,14 @@ public sealed class ForegroundCommands : DbCommandInterceptor
     public long Count => Interlocked.Read(ref _count);
     public TimeSpan Time => TimeSpan.FromTicks(Interlocked.Read(ref _ticks));
 
+    /// <summary>Begin and commit time (log flushes), which command timings do not include.</summary>
+    public ForegroundTransactions Transactions { get; } = new();
+
     public void Reset()
     {
         Interlocked.Exchange(ref _count, 0);
         Interlocked.Exchange(ref _ticks, 0);
+        Transactions.Reset();
     }
 
     private void Add(TimeSpan duration)
@@ -76,6 +80,33 @@ public sealed class ForegroundCommands : DbCommandInterceptor
     {
         Add(eventData.Duration);
         return base.ScalarExecutedAsync(command, eventData, result, cancellationToken);
+    }
+}
+
+public sealed class ForegroundTransactions : DbTransactionInterceptor
+{
+    private long _begin;
+    private long _commit;
+
+    public TimeSpan Begin => TimeSpan.FromTicks(Interlocked.Read(ref _begin));
+    public TimeSpan Commit => TimeSpan.FromTicks(Interlocked.Read(ref _commit));
+
+    public void Reset()
+    {
+        Interlocked.Exchange(ref _begin, 0);
+        Interlocked.Exchange(ref _commit, 0);
+    }
+
+    public override ValueTask<DbTransaction> TransactionStartedAsync(DbConnection connection, TransactionEndEventData eventData, DbTransaction result, CancellationToken cancellationToken = default)
+    {
+        if (ForegroundCommands.Measuring.Value) Interlocked.Add(ref _begin, eventData.Duration.Ticks);
+        return base.TransactionStartedAsync(connection, eventData, result, cancellationToken);
+    }
+
+    public override Task TransactionCommittedAsync(DbTransaction transaction, TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+    {
+        if (ForegroundCommands.Measuring.Value) Interlocked.Add(ref _commit, eventData.Duration.Ticks);
+        return base.TransactionCommittedAsync(transaction, eventData, cancellationToken);
     }
 }
 
@@ -134,6 +165,7 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
 
         _f.Commands.Reset();
         ForegroundCommands.Measuring.Value = true;
+        var cpu = Process.GetCurrentProcess().TotalProcessorTime;
         watch.Restart();
         foreach (var m in round)
         {
@@ -142,12 +174,15 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
         }
         var advance = watch.Elapsed;
         ForegroundCommands.Measuring.Value = false;
+        var roundCpu = Process.GetCurrentProcess().TotalProcessorTime - cpu;
         var roundCommands = (_f.Commands.Count, _f.Commands.Time);
+        var roundTx = (_f.Commands.Transactions.Begin, _f.Commands.Transactions.Commit);
         var tail = await DrainAsync(queue);
 
         var total = draw + advance;
         _out.WriteLine($"Draw {draw.TotalMilliseconds:F0} ms ({drawCommands.Count} commands, {drawCommands.Time.TotalMilliseconds:F0} ms in the database)");
-        _out.WriteLine($"Round of 64 results {advance.TotalMilliseconds:F0} ms ({roundCommands.Count / 64.0:F1} commands and {roundCommands.Time.TotalMilliseconds / 64:F1} ms in the database per result)");
+        _out.WriteLine($"Round of 64 results {advance.TotalMilliseconds:F0} ms ({roundCommands.Count / 64.0:F1} commands and {roundCommands.Time.TotalMilliseconds / 64:F1} ms in the database per result;"
+            + $" begin {roundTx.Begin.TotalMilliseconds / 64:F1} ms and commit {roundTx.Commit.TotalMilliseconds / 64:F1} ms per result; test host CPU {roundCpu.TotalMilliseconds:F0} ms)");
         _out.WriteLine($"Draw + round {total.TotalMilliseconds:F0} ms; background delivery: draw fan-out {fanOut.TotalMilliseconds:F0} ms, round {tail.TotalMilliseconds:F0} ms after the last result");
 
         using (var check = _f.Services.CreateScope())
