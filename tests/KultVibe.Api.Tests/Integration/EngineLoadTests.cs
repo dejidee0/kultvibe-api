@@ -125,8 +125,9 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
     /// achievements and audit, each in its own scope and transaction, as separate requests would be), both when
     /// the round's results arrive together, as they do from 64 match rooms, and when one client confirms them one
     /// after another. The product target is 2 seconds; GitHub's runners do not meet it (3.2–4.0 s together and
-    /// 4.3–5.7 s one after another, runner variance about ±25%), so CI guards against regressions at 5 s and 8 s,
-    /// and the 2 s target is re-measured on the staging server (owner's decision, Prompt 6). Measured in steady state as on a
+    /// 4.3–5.7 s one after another, runner variance about ±25%), so CI guards against regressions at 5 s and 8 s on
+    /// the median of three timed runs of each, and the 2 s target is re-measured on the staging server (owner's
+    /// decision, Prompt 6). Measured in steady state as on a
     /// running server: a 32-entry tournament is played
     /// to its champion first, so the timing excludes first-call JIT compilation. Notifications are delivered in
     /// the background as in production; the draw's fan-out (a "you are live" notice for 128 players and 64
@@ -164,21 +165,34 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
 
         // One client confirming results one after another, then the realistic case: a live round's results arriving
         // together from 64 match rooms. The engine serialises them behind its lock.
-        var sequential = await MeasureAsync(actor, queue, concurrent: false);
-        var together = await MeasureAsync(actor, queue, concurrent: true);
-        _out.WriteLine($"Results one after another: draw + round {sequential.TotalMilliseconds:F0} ms; arriving together: draw + round {together.TotalMilliseconds:F0} ms");
+        // Three timed runs of each, interleaved so a slow stretch on the runner hits both; the guards use the medians.
+        var sequentialRuns = new List<TimeSpan>();
+        var togetherRuns = new List<TimeSpan>();
+        for (var run = 1; run <= 3; run++)
+        {
+            sequentialRuns.Add(await MeasureAsync(actor, queue, concurrent: false, run));
+            togetherRuns.Add(await MeasureAsync(actor, queue, concurrent: true, run));
+        }
+        var sequential = Median(sequentialRuns);
+        var together = Median(togetherRuns);
+        _out.WriteLine($"Results one after another: median draw + round {sequential.TotalMilliseconds:F0} ms (runs {Runs(sequentialRuns)});"
+            + $" arriving together: median {together.TotalMilliseconds:F0} ms (runs {Runs(togetherRuns)})");
         // Regression guards for CI hardware (GitHub sets CI=true); a developer machine only reports the times.
         if (string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase))
         {
-            Assert.True(together < TimeSpan.FromSeconds(5), $"Draw and one round (results arriving together) took {together.TotalMilliseconds:F0} ms");
-            Assert.True(sequential < TimeSpan.FromSeconds(8), $"Draw and one round (results one after another) took {sequential.TotalMilliseconds:F0} ms");
+            Assert.True(together < TimeSpan.FromSeconds(5), $"Draw and one round (results arriving together): median of three runs {together.TotalMilliseconds:F0} ms ({Runs(togetherRuns)})");
+            Assert.True(sequential < TimeSpan.FromSeconds(8), $"Draw and one round (results one after another): median of three runs {sequential.TotalMilliseconds:F0} ms ({Runs(sequentialRuns)})");
         }
     }
 
+    private static TimeSpan Median(List<TimeSpan> runs) => runs.OrderBy(t => t).ElementAt(runs.Count / 2);
+
+    private static string Runs(IEnumerable<TimeSpan> runs) => string.Join(", ", runs.Select(t => $"{t.TotalMilliseconds:F0} ms"));
+
     /// <summary>Draws a fresh 128-entry bracket and confirms its 64 first-round results; returns draw + round time.</summary>
-    private async Task<TimeSpan> MeasureAsync(AdminActor actor, EngineEventQueue queue, bool concurrent)
+    private async Task<TimeSpan> MeasureAsync(AdminActor actor, EngineEventQueue queue, bool concurrent, int run)
     {
-        var label = concurrent ? "Arriving together" : "One after another";
+        var label = $"{(concurrent ? "Arriving together" : "One after another")} #{run}";
         var tid = await SeedAsync(128);
         _f.Commands.Reset();
         ForegroundCommands.Measuring.Value = true;
