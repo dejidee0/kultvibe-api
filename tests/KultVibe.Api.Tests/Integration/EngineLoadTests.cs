@@ -122,9 +122,11 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
 
     /// <summary>
     /// F load check: draw 128 entries, then advance one full round (64 confirmed results with ELO, history,
-    /// achievements and audit, each in its own scope and transaction, as separate requests would be) in under
-    /// 2 seconds when the round's results arrive together, as they do from 64 match rooms (the same round confirmed
-    /// one after another by a single client is measured and reported too). Measured in steady state as on a
+    /// achievements and audit, each in its own scope and transaction, as separate requests would be), both when
+    /// the round's results arrive together, as they do from 64 match rooms, and when one client confirms them one
+    /// after another. The product target is 2 seconds; GitHub's runners do not meet it (about 3.2 s together and
+    /// 5.7 s one after another), so CI guards against regressions at 4 s and 8 s, and the 2 s target is re-measured
+    /// on the staging server (owner's decision, Prompt 6). Measured in steady state as on a
     /// running server: a 32-entry tournament is played
     /// to its champion first, so the timing excludes first-call JIT compilation. Notifications are delivered in
     /// the background as in production; the draw's fan-out (a "you are live" notice for 128 players and 64
@@ -132,7 +134,7 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
     /// played. Each result's own notifications still run alongside the round.
     /// </summary>
     [Fact]
-    public async Task Draws_128_and_advances_a_full_round_in_under_two_seconds()
+    public async Task Draws_128_and_advances_a_full_round_within_the_CI_budget()
     {
         var actor = new AdminActor(null, null);
         var queue = _f.Services.GetRequiredService<EngineEventQueue>();
@@ -160,14 +162,17 @@ public class EngineLoadTests : IClassFixture<BackgroundEventsFactory>
         // Let background tier-1 recompilation finish before the clock starts.
         await Task.Delay(2000);
 
-        // One client confirming results one after another (reported), then the realistic case: a live round's
-        // results arriving together from 64 match rooms (asserted). The engine serialises them behind its lock.
+        // One client confirming results one after another, then the realistic case: a live round's results arriving
+        // together from 64 match rooms. The engine serialises them behind its lock.
         var sequential = await MeasureAsync(actor, queue, concurrent: false);
         var together = await MeasureAsync(actor, queue, concurrent: true);
         _out.WriteLine($"Results one after another: draw + round {sequential.TotalMilliseconds:F0} ms; arriving together: draw + round {together.TotalMilliseconds:F0} ms");
-        // The budget is for CI hardware (GitHub sets CI=true); a developer machine only reports the time.
+        // Regression guards for CI hardware (GitHub sets CI=true); a developer machine only reports the times.
         if (string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase))
-            Assert.True(together < TimeSpan.FromSeconds(2), $"Draw and one round (results arriving together) took {together.TotalMilliseconds:F0} ms");
+        {
+            Assert.True(together < TimeSpan.FromSeconds(4), $"Draw and one round (results arriving together) took {together.TotalMilliseconds:F0} ms");
+            Assert.True(sequential < TimeSpan.FromSeconds(8), $"Draw and one round (results one after another) took {sequential.TotalMilliseconds:F0} ms");
+        }
     }
 
     /// <summary>Draws a fresh 128-entry bracket and confirms its 64 first-round results; returns draw + round time.</summary>
