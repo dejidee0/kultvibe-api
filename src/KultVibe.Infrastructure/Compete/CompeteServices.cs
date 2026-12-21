@@ -196,10 +196,29 @@ public sealed class TournamentService : ITournamentService
     private readonly TimeProvider _time;
 
     private readonly IFieldProtector _fields;
+    private readonly Engine.CompeteAccess _access;
+    private readonly ITournamentEngine _engine;
 
-    public TournamentService(ApplicationDbContext db, IAuditTrail audit, INotificationService notifications, IAchievementService achievements, IMatchService matches, TimeProvider time, IFieldProtector fields)
+    public TournamentService(ApplicationDbContext db, IAuditTrail audit, INotificationService notifications, IAchievementService achievements, IMatchService matches, TimeProvider time, IFieldProtector fields,
+        Engine.CompeteAccess access, ITournamentEngine engine)
     {
         _db = db; _audit = audit; _notifications = notifications; _achievements = achievements; _matches = matches; _time = time; _fields = fields;
+        _access = access; _engine = engine;
+    }
+
+    /// <summary>Organisation names and champions for list rows (one query each).</summary>
+    private async Task<List<TournamentListItemDto>> ListItemsAsync(IReadOnlyCollection<Tournament> list, DateTime now, CancellationToken ct)
+    {
+        var orgIds = list.Where(t => t.OrganisationId != null).Select(t => t.OrganisationId!.Value).Distinct().ToList();
+        var orgs = await _db.Organisations.AsNoTracking().Where(o => orgIds.Contains(o.Id)).Select(o => new { o.Id, o.Name, o.Slug }).ToDictionaryAsync(o => o.Id, ct);
+        var champIds = list.Where(t => t.ChampionEntryId != null).Select(t => t.ChampionEntryId!.Value).ToList();
+        var champs = champIds.Count == 0 ? new Dictionary<Guid, EntryRefDto>()
+            : await Engine.EngineQueries.RefsAsync(_db, await _db.TournamentEntries.AsNoTracking().Where(e => champIds.Contains(e.Id)).ToListAsync(ct), ct);
+        return list.Select(t =>
+        {
+            var org = t.OrganisationId is { } o && orgs.TryGetValue(o, out var x) ? x : null;
+            return ToListItem(t, now, org?.Name, org?.Slug, t.ChampionEntryId is { } c && champs.TryGetValue(c, out var r) ? r.Name : null);
+        }).ToList();
     }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -222,17 +241,25 @@ public sealed class TournamentService : ITournamentService
         q = status switch
         {
             "open" => q.Where(t => t.Status == TournamentStatus.Open && t.RegistrationDeadline > now && t.RegisteredCount < t.Capacity),
-            "upcoming" => q.Where(t => t.Status == TournamentStatus.Open || t.Status == TournamentStatus.InProgress),
+            "upcoming" => q.Where(t => TournamentLifecycle.Active.Contains(t.Status)),
+            "live" => q.Where(t => t.Status == TournamentStatus.InProgress),
             "completed" => q.Where(t => t.Status == TournamentStatus.Completed),
-            "all" => q,
-            _ => throw new ValidationException("Status must be open, upcoming, completed or all"),
+            // Drafts are never public.
+            "all" => q.Where(t => t.Status != TournamentStatus.Draft),
+            _ => throw new ValidationException("Status must be open, upcoming, live, completed or all"),
         };
         q = status == "completed" ? q.OrderByDescending(t => t.StartsAt) : q.OrderBy(t => t.StartsAt);
         var result = await q.ToPageAsync(page, size, ct);
-        return new PagedResult<TournamentListItemDto> { Items = result.Items.Select(t => ToListItem(t, now)).ToList(), Total = result.Total, Page = page, PageSize = size };
+        return new PagedResult<TournamentListItemDto> { Items = await ListItemsAsync(result.Items, now, ct), Total = result.Total, Page = page, PageSize = size };
     }
 
-    public Task<TournamentDetailDto> GetAsync(Guid id, Guid? viewerId, CancellationToken ct = default) => BuildAsync(id, viewerId, admin: false, ct);
+    public async Task<TournamentDetailDto> GetAsync(Guid id, Guid? viewerId, CancellationToken ct = default)
+    {
+        // A draft exists only for the people preparing it.
+        var t = await _db.Tournaments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Tournament not found");
+        if (t.Status == TournamentStatus.Draft && (viewerId is null || !await _access.CanManageAsync(t, viewerId.Value, ct))) throw new NotFoundException("Tournament not found");
+        return await BuildAsync(id, viewerId, admin: false, ct);
+    }
 
     public Task<TournamentDetailDto> GetForAdminAsync(Guid id, CancellationToken ct = default) => BuildAsync(id, null, admin: true, ct);
 
@@ -244,6 +271,14 @@ public sealed class TournamentService : ITournamentService
         var refs = await PlayerRefs.LoadAsync(_db, regs.Concat(places.Select(p => p.UserId)), ct);
         var matches = await _matches.ListAsync(id, new PageQuery { Page = 1, PageSize = 50 }, ct);
         var registered = viewerId is not null && regs.Contains(viewerId.Value);
+        var org = t.OrganisationId is { } orgId ? await _db.Organisations.AsNoTracking().Where(o => o.Id == orgId).Select(o => new { o.Name, o.Slug }).FirstOrDefaultAsync(ct) : null;
+        var champion = t.ChampionEntryId is { } champId
+            ? (await Engine.EngineQueries.RefsAsync(_db, await _db.TournamentEntries.AsNoTracking().Where(e => e.Id == champId).ToListAsync(ct), ct)).Values.FirstOrDefault()?.Name
+            : null;
+        var mine = viewerId is null ? null : (await Engine.EngineQueries.EntriesForUserAsync(_db, viewerId.Value, id, ct)).FirstOrDefault(e => e.Status != EntryStatus.Removed);
+        var myEntry = mine is null ? null : (await Engine.EngineQueries.RefsAsync(_db, new[] { mine }, ct))[mine.Id];
+        var checkedIn = await _db.TournamentEntries.AsNoTracking().CountAsync(e => e.TournamentId == id && e.CheckedInAt != null, ct);
+        var now = Now;
         return new TournamentDetailDto
         {
             Id = t.Id, Title = t.Title, Game = t.Game, Format = t.Format.ToString(), Status = t.Status.ToString(), Capacity = t.Capacity,
@@ -261,15 +296,21 @@ public sealed class TournamentService : ITournamentService
             HasCommunityLink = t.CommunityLink is not null,
             SponsorLogoUrl = t.SponsorLogoUrl, IsFeatured = t.IsFeatured, SpotsLeft = Math.Max(0, t.Capacity - t.RegisteredCount),
             Placements = places.Select(p => new TournamentPlacementDto { Place = p.Place, Player = refs.Get(p.UserId) }).ToArray(),
+            Stage = t.Stage.ToString(), OrganisationName = org?.Name, OrganisationSlug = org?.Slug, EntryType = t.EntryType.ToString(), TeamSize = t.TeamSize,
+            CheckInWindowMinutes = t.CheckInWindowMinutes, ResponseWindowMinutes = t.ResponseWindowMinutes, NoShowWindowMinutes = t.NoShowWindowMinutes,
+            BracketReset = t.BracketReset, GroupSize = t.GroupSize, GroupAdvance = t.GroupAdvance, CheckInOpensAt = t.StartsAt.AddMinutes(-t.CheckInWindowMinutes),
+            ChampionName = champion, PrizePaid = t.PrizePaidAt is not null, MyEntry = myEntry,
+            CanCheckIn = mine is not null && viewerId is not null && mine.CaptainUserId == viewerId && mine.CheckedInAt is null && t.Stage == TournamentStage.CheckIn && now < t.StartsAt,
+            CheckedInCount = checkedIn,
         };
     }
 
     public async Task<TournamentListItemDto?> FeaturedAsync(CancellationToken ct = default)
     {
         var t = await _db.Tournaments.AsNoTracking()
-            .Where(x => x.IsFeatured && (x.Status == TournamentStatus.Open || x.Status == TournamentStatus.InProgress))
+            .Where(x => x.IsFeatured && TournamentLifecycle.Active.Contains(x.Status))
             .FirstOrDefaultAsync(ct);
-        return t is null ? null : ToListItem(t, Now);
+        return t is null ? null : (await ListItemsAsync(new[] { t }, Now, ct))[0];
     }
 
     public async Task<TournamentDetailDto> MarkPlacesAsync(Guid id, MarkPlacesRequest request, AdminActor actor, CancellationToken ct = default)
@@ -368,19 +409,62 @@ public sealed class TournamentService : ITournamentService
     private static string[] Lines(string? text)
         => string.IsNullOrWhiteSpace(text) ? Array.Empty<string>() : text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    public async Task<TournamentDetailDto> RegisterAsync(Guid id, Guid userId, CancellationToken ct = default)
+    public Task<TournamentDetailDto> RegisterAsync(Guid id, Guid userId, CancellationToken ct = default) => RegisterEntryAsync(id, userId, null, ct);
+
+    /// <summary>Solo: the player's own entry. Squad: the team captain registers the team with exactly TeamSize players.</summary>
+    public async Task<TournamentDetailDto> RegisterEntryAsync(Guid id, Guid userId, RegisterEntryRequest? request, CancellationToken ct = default)
     {
         var user = await _db.Users.AsNoTracking().IgnoreAutoIncludes().FirstOrDefaultAsync(u => u.Id == userId && u.DeletedAt == null, ct)
                    ?? throw new UnauthorizedException("Sign in to continue");
         if (string.IsNullOrWhiteSpace(user.Handle)) throw new BusinessRuleException("Pick a handle before you register");
         var t = await _db.Tournaments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Tournament not found");
+        if (t.Status == TournamentStatus.Draft) throw new NotFoundException("Tournament not found");
         if (await _db.TournamentRegistrations.AnyAsync(r => r.TournamentId == id && r.UserId == userId, ct))
             throw new ConflictException("You are already registered for this tournament");
         if (t.Status != TournamentStatus.Open || Now >= t.RegistrationDeadline) throw new BusinessRuleException("Registration is closed");
+        var players = new List<Guid> { userId };
+        Guid? teamId = null;
+        var displayName = user.Handle!;
+        if (t.EntryType == EntryType.Squad)
+        {
+            if (request?.TeamId is not { } tid) throw new ValidationException("Pick the team you are registering");
+            var team = await _db.Teams.AsNoTracking().Where(x => x.Id == tid).Select(x => new { x.Id, x.Name, x.OwnerUserId }).FirstOrDefaultAsync(ct)
+                       ?? throw new NotFoundException("Team not found");
+            var roster = await _db.TeamMembers.AsNoTracking().Where(m => m.TeamId == tid).ToListAsync(ct);
+            var isCaptain = team.OwnerUserId == userId || roster.Any(m => m.UserId == userId && m.Role == TeamRole.Captain);
+            if (!isCaptain) throw new ForbiddenException("Only the team captain can register the team");
+            var memberIds = request.MemberIds;
+            if (memberIds is not { Length: > 0 } && request.MemberHandles is { Length: > 0 } handles)
+            {
+                // The web picks players by handle (public), never by user id.
+                var wanted = handles.Where(h => !string.IsNullOrWhiteSpace(h)).Select(h => h.Trim().TrimStart('@').ToLowerInvariant()).Distinct().ToList();
+                var rosterIds = roster.Select(m => m.UserId).Append(team.OwnerUserId).Distinct().ToList();
+                var found = await _db.Users.AsNoTracking().IgnoreAutoIncludes().Where(u => rosterIds.Contains(u.Id) && u.HandleNormalized != null && wanted.Contains(u.HandleNormalized))
+                    .Select(u => u.Id).ToListAsync(ct);
+                if (found.Count != wanted.Count) throw new ValidationException("Every player must be on the team");
+                memberIds = found.ToArray();
+            }
+            var picked = (memberIds is { Length: > 0 } ids ? ids.Distinct().ToList() : roster.Select(m => m.UserId).ToList());
+            if (!picked.Contains(userId)) picked.Insert(0, userId);
+            if (picked.Count != t.TeamSize) throw new ValidationException($"Pick exactly {t.TeamSize} players, including you");
+            if (picked.Any(p => roster.All(m => m.UserId != p) && p != team.OwnerUserId)) throw new ValidationException("Every player must be on the team");
+            if (await _db.TournamentEntries.AnyAsync(e => e.TournamentId == id && e.TeamId == tid && e.Status != EntryStatus.Removed, ct))
+                throw new ConflictException("This team is already registered");
+            var taken = await _db.TournamentRegistrations.AsNoTracking().Where(r => r.TournamentId == id && picked.Contains(r.UserId))
+                .Join(_db.Users.AsNoTracking().IgnoreAutoIncludes(), r => r.UserId, u => u.Id, (r, u) => u.Handle).FirstOrDefaultAsync(ct);
+            if (taken is not null) throw new ConflictException($"{taken} is already registered for this tournament");
+            players = picked;
+            teamId = tid;
+            displayName = team.Name;
+        }
         if (t.MinElo is not null)
         {
-            var elo = await _db.PlayerRatings.Where(r => r.UserId == userId && r.Game == t.Game).Select(r => (int?)r.Elo).FirstOrDefaultAsync(ct) ?? Elo.StartingRating;
-            if (elo < t.MinElo) throw new BusinessRuleException($"This tournament needs {t.MinElo} ELO in {t.Game}. You have {elo}.");
+            var ratings = await _db.PlayerRatings.Where(r => players.Contains(r.UserId) && r.Game == t.Game).ToDictionaryAsync(r => r.UserId, r => r.Elo, ct);
+            var elo = (int)Math.Round(players.Average(p => ratings.TryGetValue(p, out var e) ? e : Elo.StartingRating));
+            if (elo < t.MinElo)
+                throw new BusinessRuleException(t.EntryType == EntryType.Squad
+                    ? $"This tournament needs a {t.MinElo} ELO team average in {t.Game}. Your team has {elo}."
+                    : $"This tournament needs {t.MinElo} ELO in {t.Game}. You have {elo}.");
         }
 
         var now = Now;
@@ -393,7 +477,14 @@ public sealed class TournamentService : ITournamentService
                 .Where(x => x.Id == id && x.Status == TournamentStatus.Open && x.RegistrationDeadline > now && x.RegisteredCount < x.Capacity)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.RegisteredCount, x => x.RegisteredCount + 1), ct);
             if (claimed == 0) throw new BusinessRuleException("This tournament is full");
-            _db.TournamentRegistrations.Add(new TournamentRegistration { TournamentId = id, UserId = userId, CreatedAt = now });
+            foreach (var p in players) _db.TournamentRegistrations.Add(new TournamentRegistration { TournamentId = id, UserId = p, CreatedAt = now });
+            var entry = new TournamentEntry
+            {
+                TournamentId = id, UserId = teamId is null ? userId : null, TeamId = teamId, CaptainUserId = userId,
+                DisplayName = displayName.Length <= 40 ? displayName : displayName[..40], CreatedAt = now,
+            };
+            _db.TournamentEntries.Add(entry);
+            if (teamId is not null) foreach (var p in players) _db.TournamentEntryMembers.Add(new TournamentEntryMember { EntryId = entry.Id, UserId = p });
             try
             {
                 await _db.SaveChangesAsync(ct);
@@ -406,21 +497,32 @@ public sealed class TournamentService : ITournamentService
             await tx.CommitAsync(ct);
         });
 
-        await _notifications.NotifyAsync(userId, "TournamentRegistered", $"You're in: {t.Title}", $"Starts {t.StartsAt:ddd d MMM, HH:mm} UTC. We'll remind you the day before.", $"/compete/{t.Id}", ct: ct);
-        await _achievements.EvaluateAsync(userId, ct);
+        foreach (var p in players)
+        {
+            await _notifications.NotifyAsync(p, "TournamentRegistered", Cut($"You're in: {t.Title}", 140),
+                $"Starts {t.StartsAt:ddd d MMM, HH:mm} UTC. Check in during the {t.CheckInWindowMinutes} minutes before the start.", $"/compete/{t.Id}", ct: ct);
+            await _achievements.EvaluateAsync(p, ct);
+        }
         return await GetAsync(id, userId, ct);
     }
+
+    private static string Cut(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
     public async Task WithdrawAsync(Guid id, Guid userId, CancellationToken ct = default)
     {
         var t = await _db.Tournaments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new NotFoundException("Tournament not found");
         if (t.Status != TournamentStatus.Open || Now >= t.RegistrationDeadline) throw new BusinessRuleException("Registration is closed, so you can't withdraw now");
+        var entry = (await Engine.EngineQueries.EntriesForUserAsync(_db, userId, id, ct)).FirstOrDefault();
+        if (entry is not null && entry.TeamId is not null && entry.CaptainUserId != userId) throw new ForbiddenException("Only your captain can withdraw the team");
         var strategy = _db.Database.CreateExecutionStrategy();
         await strategy.ExecuteAsync(async () =>
         {
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
-            var removed = await _db.TournamentRegistrations.Where(r => r.TournamentId == id && r.UserId == userId).ExecuteDeleteAsync(ct);
+            var users = entry is null ? new List<Guid> { userId } : (await Engine.EngineQueries.PlayersAsync(_db, new[] { entry.Id }, ct))[entry.Id];
+            if (!users.Contains(userId)) users.Add(userId);
+            var removed = await _db.TournamentRegistrations.Where(r => r.TournamentId == id && users.Contains(r.UserId)).ExecuteDeleteAsync(ct);
             if (removed == 0) throw new NotFoundException("You are not registered for this tournament");
+            if (entry is not null) await _db.TournamentEntries.Where(e => e.Id == entry.Id).ExecuteDeleteAsync(ct);
             await _db.Tournaments.Where(x => x.Id == id && x.RegisteredCount > 0)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.RegisteredCount, x => x.RegisteredCount - 1), ct);
             await tx.CommitAsync(ct);
@@ -433,13 +535,26 @@ public sealed class TournamentService : ITournamentService
         var rows = await _db.TournamentRegistrations.AsNoTracking().Where(r => r.UserId == userId)
             .Join(_db.Tournaments.AsNoTracking(), r => r.TournamentId, t => t.Id, (r, t) => new { r.CreatedAt, T = t })
             .OrderBy(x => x.T.StartsAt).ToListAsync(ct);
-        return rows.Select(x => new MyTournamentDto { Tournament = ToListItem(x.T, now), RegisteredAt = x.CreatedAt }).ToArray();
+        var items = await ListItemsAsync(rows.Select(x => x.T).ToList(), now, ct);
+        var entries = (await Engine.EngineQueries.EntriesForUserAsync(_db, userId, null, ct)).GroupBy(e => e.TournamentId).ToDictionary(g => g.Key, g => g.First());
+        var next = (await _engine.MyMatchesAsync(userId, ct)).GroupBy(m => m.TournamentId).ToDictionary(g => g.Key, g => g.First());
+        return rows.Select((x, i) =>
+        {
+            entries.TryGetValue(x.T.Id, out var e);
+            return new MyTournamentDto
+            {
+                Tournament = items[i], RegisteredAt = x.CreatedAt, EntryId = e?.Id, EntryStatus = e?.Status.ToString(), CheckedIn = e?.CheckedInAt is not null,
+                CanCheckIn = e is not null && e.CaptainUserId == userId && e.CheckedInAt is null && x.T.Stage == TournamentStage.CheckIn && now < x.T.StartsAt,
+                NextMatch = next.GetValueOrDefault(x.T.Id),
+            };
+        }).ToArray();
     }
 
     public async Task<TournamentDetailDto> CreateAsync(SaveTournamentRequest request, AdminActor actor, CancellationToken ct = default)
     {
         Validate(request, creating: true);
-        var t = new Tournament { CreatedByUserId = actor.UserId ?? Guid.Empty };
+        // The admin console publishes straight away under the KultVibe organisation.
+        var t = new Tournament { CreatedByUserId = actor.UserId ?? Guid.Empty, OrganisationId = Organisation.PlatformId, Status = TournamentStatus.Open, PublishedAt = Now };
         Apply(t, request);
         _db.Tournaments.Add(t);
         _audit.Record(actor.UserId, "tournament.create", "Tournament", t.Id.ToString(), new { t.Title, t.Game, Format = t.Format.ToString(), t.Capacity, t.IsFeatured }, actor.Ip);
@@ -454,11 +569,43 @@ public sealed class TournamentService : ITournamentService
         if (request.Capacity < t.RegisteredCount) throw new BusinessRuleException($"Capacity cannot be below the {t.RegisteredCount} players already registered");
         var before = new { t.Title, t.Game, Format = t.Format.ToString(), t.Capacity, Status = t.Status.ToString(), t.RegistrationDeadline, t.StartsAt, t.IsFeatured };
         Apply(t, request);
-        if (request.Status is not null) t.Status = Enum.Parse<TournamentStatus>(request.Status, true);
+        if (request.Status is not null) WalkTo(t, Enum.Parse<TournamentStatus>(request.Status, true), actor);
         _audit.Record(actor.UserId, "tournament.update", "Tournament", t.Id.ToString(),
             new { before, after = new { t.Title, t.Game, Format = t.Format.ToString(), t.Capacity, Status = t.Status.ToString(), t.RegistrationDeadline, t.StartsAt, t.IsFeatured } }, actor.Ip);
         await SaveFeaturedAsync(t, ct);
         return await GetForAdminAsync(t.Id, ct);
+    }
+
+    /// <summary>
+    /// The legacy admin status field walks the lifecycle one allowed step at a time (each step audited), so it
+    /// can never jump the state machine. Going live this way does not draw a bracket: the run-day console does.
+    /// </summary>
+    private void WalkTo(Tournament t, TournamentStatus status, AdminActor actor)
+    {
+        var target = TournamentLifecycle.StageOf(status);
+        if (target == t.Stage) return;
+        if (target == TournamentStage.Cancelled || TournamentLifecycle.CanMove(t.Stage, target))
+        {
+            Step(t, target, actor);
+            return;
+        }
+        var path = new List<TournamentStage>();
+        var at = t.Stage;
+        while (at != target)
+        {
+            var next = TournamentLifecycle.AllowedFrom(at).Where(s => s != TournamentStage.Cancelled).OrderBy(s => s).FirstOrDefault();
+            if (next == default || next > target) throw new BusinessRuleException($"A tournament cannot go from {TournamentLifecycle.Label(t.Stage)} to {TournamentLifecycle.Label(target)}");
+            path.Add(next);
+            at = next;
+        }
+        foreach (var s in path) Step(t, s, actor);
+    }
+
+    private void Step(Tournament t, TournamentStage to, AdminActor actor)
+    {
+        var from = t.Stage;
+        TournamentLifecycle.Move(t, to, Now);
+        _audit.Record(actor.UserId, "tournament.stage", "Tournament", t.Id.ToString(), new { from = from.ToString(), to = to.ToString(), via = "admin-update" }, actor.Ip);
     }
 
     /// <summary>Saves the tournament; featuring it first un-features any other, in one transaction (one featured at a time).</summary>
@@ -533,13 +680,16 @@ public sealed class TournamentService : ITournamentService
 
     private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
-    public static TournamentListItemDto ToListItem(Tournament t, DateTime now) => new()
+    public static TournamentListItemDto ToListItem(Tournament t, DateTime now, string? organisationName = null, string? organisationSlug = null, string? championName = null) => new()
     {
         Id = t.Id, Title = t.Title, Game = t.Game, Format = t.Format.ToString(), Status = t.Status.ToString(), Capacity = t.Capacity,
         RegisteredCount = t.RegisteredCount, RegistrationDeadline = t.RegistrationDeadline, StartsAt = t.StartsAt, MinElo = t.MinElo,
         PrizeDescription = t.PrizeDescription, SponsorName = t.SponsorName, City = t.City, RegistrationOpen = t.RegistrationOpen(now),
         Platform = t.Platform, CheckInAt = t.CheckInAt, PrizeBreakdown = Lines(t.PrizeBreakdown), SponsorLogoUrl = t.SponsorLogoUrl,
         IsFeatured = t.IsFeatured, SpotsLeft = Math.Max(0, t.Capacity - t.RegisteredCount),
+        Stage = t.Stage.ToString(), OrganisationName = organisationName, OrganisationSlug = organisationSlug, EntryType = t.EntryType.ToString(), TeamSize = t.TeamSize,
+        CheckInWindowMinutes = t.CheckInWindowMinutes, ResponseWindowMinutes = t.ResponseWindowMinutes, CheckInOpensAt = t.StartsAt.AddMinutes(-t.CheckInWindowMinutes),
+        ChampionName = championName, PrizePaid = t.PrizePaidAt is not null,
     };
 }
 
@@ -754,7 +904,11 @@ public sealed class MatchConfirmedHandler : IDomainEventHandler<MatchConfirmed>
     {
         string Signed(int d) => d >= 0 ? $"+{d}" : d.ToString();
         var link = "/dashboard/rank";
-        if (e.IsReversal)
+        if (e.FromEngine)
+        {
+            // The engine's TournamentEventHandlers notify with the match card; only the push and achievements here.
+        }
+        else if (e.IsReversal)
         {
             await _notifications.NotifyAsync(e.WinnerId, "MatchReversed", $"Result corrected ({e.Game})", $"A recorded result was reversed by an admin. ELO {Signed(e.WinnerDelta)}.", link, email: true, ct);
             await _notifications.NotifyAsync(e.LoserId, "MatchReversed", $"Result corrected ({e.Game})", $"A recorded result was reversed by an admin. ELO {Signed(e.LoserDelta)}.", link, email: true, ct);
@@ -767,7 +921,8 @@ public sealed class MatchConfirmedHandler : IDomainEventHandler<MatchConfirmed>
         foreach (var (user, delta) in new[] { (e.WinnerId, e.WinnerDelta), (e.LoserId, e.LoserDelta) })
         {
             await _realtime.ToUserAsync(user, IRealtimePublisher.MatchConfirmed, new { matchId = e.MatchId, game = e.Game, delta, isReversal = e.IsReversal, tournamentId = e.TournamentId }, ct);
-            await _achievements.EvaluateAsync(user, ct);
+            // The engine records achievements inside its result transaction.
+            if (!e.FromEngine) await _achievements.EvaluateAsync(user, ct);
         }
     }
 }

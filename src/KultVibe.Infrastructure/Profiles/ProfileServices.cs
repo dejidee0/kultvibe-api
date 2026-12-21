@@ -321,6 +321,10 @@ public sealed class CloudinaryOptions
     public string ApiSecret { get; set; } = string.Empty;
     public long MaxAvatarBytes { get; set; } = 2 * 1024 * 1024;
     public long MaxSponsorLogoBytes { get; set; } = 1024 * 1024;
+    /// <summary>Match evidence screenshots (Prompt 6).</summary>
+    public long MaxEvidenceBytes { get; set; } = 8 * 1024 * 1024;
+    /// <summary>Organisation logos (Prompt 6).</summary>
+    public long MaxOrgLogoBytes { get; set; } = 1024 * 1024;
 }
 
 /// <summary>

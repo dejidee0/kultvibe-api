@@ -101,6 +101,58 @@ public sealed class BrevoNotificationEmailSender : INotificationEmailSender
         var response = await _http.PostAsJsonAsync("smtp/email", payload, ct);
         if (!response.IsSuccessStatusCode) _logger.LogError("Brevo notification send failed ({StatusCode})", response.StatusCode);
     }
+
+    public async Task SendMatchAsync(string toEmail, string? toName, string subject, MatchEmailCard card, string? link, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(_options.ApiKey)) return;
+        var payload = new
+        {
+            sender = new { email = _options.FromEmail, name = _options.FromName },
+            to = new[] { new { email = toEmail, name = toName ?? toEmail } },
+            subject,
+            htmlContent = MatchEmailTemplate.Html(card, link),
+            textContent = MatchEmailTemplate.Text(card, link),
+        };
+        var response = await _http.PostAsJsonAsync("smtp/email", payload, ct);
+        if (!response.IsSuccessStatusCode) _logger.LogError("Brevo match email failed ({StatusCode})", response.StatusCode);
+    }
+}
+
+/// <summary>J9 match email (design board J9EmailMatch): VS card on chalk, yellow button. Every value is HTML-encoded.</summary>
+public static class MatchEmailTemplate
+{
+    public static string Text(MatchEmailCard card, string? link)
+        => $"{card.Headline}\n\n{card.Context}\n{card.SideA} VS {card.SideB}\n\n{card.Note}\n\n{(link is null ? string.Empty : $"{card.Button}: https://www.kultvibe.com{link}\n\n")}KultVibe · Lagos, Nigeria";
+
+    public static string Html(MatchEmailCard card, string? link)
+    {
+        string E(string s) => WebUtility.HtmlEncode(s);
+        var button = link is null ? string.Empty
+            : $"<tr><td style=\"padding:8px 32px 32px;\"><a href=\"https://www.kultvibe.com{E(link)}\" style=\"display:inline-block;padding:17px 28px;background:#FFD800;color:#0C0C0D;font:800 15px Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;text-decoration:none;\">{E(card.Button)}</a></td></tr>";
+        return $$"""
+            <!doctype html>
+            <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{E(card.Headline)}}</title></head>
+            <body style="margin:0;padding:0;background:#1A1A1D;color:#F5F5F2;font-family:Inter,Arial,sans-serif;">
+              <table role="presentation" width="100%" style="background:#1A1A1D;"><tr><td align="center" style="padding:32px 12px;">
+                <table role="presentation" width="100%" style="max-width:600px;background:#0C0C0D;border:1px solid #2A2A2E;">
+                  <tr><td style="padding:24px 32px;border-bottom:1px solid #2A2A2E;font:800 24px Arial,sans-serif;letter-spacing:.06em;color:#F5F5F2;">KULTVIBE</td></tr>
+                  <tr><td style="padding:32px 32px 8px;font:800 40px/0.95 Arial,sans-serif;text-transform:uppercase;color:#F5F5F2;">{{E(card.Headline)}}</td></tr>
+                  <tr><td style="padding:8px 32px;font-size:16px;line-height:1.6;color:#D4D4CF;">{{E(card.Context)}}</td></tr>
+                  <tr><td style="padding:8px 32px;">
+                    <table role="presentation" width="100%" style="background:#F5F5F2;color:#0C0C0D;"><tr>
+                      <td style="padding:18px;font:800 24px Arial,sans-serif;text-transform:uppercase;">{{E(card.SideA)}}</td>
+                      <td style="padding:18px 6px;font:800 28px Arial,sans-serif;color:#FF4D2E;text-align:center;">VS</td>
+                      <td style="padding:18px;font:800 24px Arial,sans-serif;text-transform:uppercase;text-align:right;">{{E(card.SideB)}}</td>
+                    </tr></table>
+                  </td></tr>
+                  <tr><td style="padding:8px 32px 16px;font-size:14px;line-height:1.6;color:#A3A39E;">{{E(card.Note)}}</td></tr>
+                  {{button}}
+                  <tr><td style="padding:24px 32px;border-top:1px solid #2A2A2E;font-size:12px;line-height:1.6;color:#6E6E6A;">KultVibe · Lagos, Nigeria<br>You're getting this because you have a KultVibe account. <a href="https://www.kultvibe.com/dashboard/settings" style="color:#6E6E6A;text-decoration:underline;">Email settings</a></td></tr>
+                </table>
+              </td></tr></table>
+            </body></html>
+            """;
+    }
 }
 
 /// <summary>Development only: logs notification emails instead of sending them.</summary>

@@ -11,6 +11,7 @@ using KultVibe.Infrastructure.Common;
 using KultVibe.Infrastructure.Persistence;
 using KultVibe.Shared.Wrappers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -62,6 +63,16 @@ public sealed class NotificationService : INotificationService
             try { await _email.SendAsync(user.Email, user.Handle, title, title, body ?? string.Empty, link, ct); }
             catch (Exception ex) { _logger.LogError(ex, "Notification email failed ({Type})", type); }
         }
+    }
+
+    public async Task NotifyMatchAsync(Guid userId, string type, string title, string? body, string link, MatchEmailCard card, CancellationToken ct = default)
+    {
+        var user = await _db.Users.AsNoTracking().IgnoreAutoIncludes().Where(u => u.Id == userId && u.DeletedAt == null)
+            .Select(u => new { u.Email, u.Handle }).FirstOrDefaultAsync(ct);
+        if (user is null) return;
+        await NotifyAsync(userId, type, title, body, link, email: false, ct);
+        try { await _email.SendMatchAsync(user.Email, user.Handle, title, card, link, ct); }
+        catch (Exception ex) { _logger.LogError(ex, "Match email failed ({Type})", type); }
     }
 
     public async Task<PagedResult<NotificationDto>> ListAsync(Guid userId, bool unreadOnly, PageQuery page, CancellationToken ct = default)
@@ -303,20 +314,32 @@ public sealed class ReferralService : IReferralService
 
 public sealed class AchievementService : IAchievementService
 {
+    private const string DefinitionsKey = "achievements:definitions";
+    private static readonly AchievementMetric[] AllMetrics = Enum.GetValues<AchievementMetric>();
     private readonly ApplicationDbContext _db;
     private readonly INotificationService _notifications;
     private readonly TimeProvider _time;
+    private readonly IMemoryCache _cache;
 
-    public AchievementService(ApplicationDbContext db, INotificationService notifications, TimeProvider time)
+    public AchievementService(ApplicationDbContext db, INotificationService notifications, TimeProvider time, IMemoryCache cache)
     {
-        _db = db; _notifications = notifications; _time = time;
+        _db = db; _notifications = notifications; _time = time; _cache = cache;
+    }
+
+    /// <summary>The catalogue (seeded by migration, read on every result), cached for a few minutes.</summary>
+    private async Task<List<AchievementDefinition>> DefinitionsAsync(CancellationToken ct)
+    {
+        if (_cache.TryGetValue(DefinitionsKey, out List<AchievementDefinition>? cached) && cached is not null) return cached;
+        var defs = await _db.AchievementDefinitions.AsNoTracking().OrderBy(a => a.SortOrder).ToListAsync(ct);
+        _cache.Set(DefinitionsKey, defs, TimeSpan.FromMinutes(5));
+        return defs;
     }
 
     public async Task<AchievementDto[]> ForUserAsync(Guid userId, CancellationToken ct = default)
     {
-        var defs = await _db.AchievementDefinitions.AsNoTracking().OrderBy(a => a.SortOrder).ToListAsync(ct);
+        var defs = await DefinitionsAsync(ct);
         var done = await _db.UserAchievements.AsNoTracking().Where(a => a.UserId == userId).ToDictionaryAsync(a => a.AchievementKey, ct);
-        var metrics = await MetricsAsync(userId, ct);
+        var metrics = (await MetricsAsync(new List<Guid> { userId }, ct))[userId];
         return defs.Select(d =>
         {
             var progress = Math.Min(metrics[d.Metric], d.Target);
@@ -333,56 +356,112 @@ public sealed class AchievementService : IAchievementService
 
     public async Task EvaluateAsync(Guid userId, CancellationToken ct = default)
     {
-        var defs = await _db.AchievementDefinitions.AsNoTracking().ToListAsync(ct);
-        var done = await _db.UserAchievements.Where(a => a.UserId == userId).Select(a => a.AchievementKey).ToListAsync(ct);
-        var metrics = await MetricsAsync(userId, ct);
-        var earned = defs.Where(d => !done.Contains(d.Key) && metrics[d.Metric] >= d.Target).ToList();
-        if (earned.Count == 0) return;
-        foreach (var d in earned) _db.UserAchievements.Add(new UserAchievement { UserId = userId, AchievementKey = d.Key, CompletedAt = _time.GetUtcNow().UtcDateTime });
+        foreach (var a in await RecordAsync(new[] { userId }, ct)) await AchievementUnlockedHandler.NotifyAsync(_notifications, a, ct);
+    }
+
+    public Task<IReadOnlyList<AchievementUnlocked>> RecordAsync(IReadOnlyCollection<Guid> userIds, CancellationToken ct = default)
+        => RecordAsync(userIds, AllMetrics, ct);
+
+    public async Task<IReadOnlyList<AchievementUnlocked>> RecordAsync(IReadOnlyCollection<Guid> userIds, IReadOnlyCollection<AchievementMetric> metricsToCheck, CancellationToken ct = default)
+    {
+        var ids = userIds.Distinct().ToList();
+        if (ids.Count == 0) return Array.Empty<AchievementUnlocked>();
+        var defs = (await DefinitionsAsync(ct)).Where(d => metricsToCheck.Contains(d.Metric)).ToList();
+        if (defs.Count == 0) return Array.Empty<AchievementUnlocked>();
+        var keys = defs.Select(d => d.Key).ToList();
+        var done = (await _db.UserAchievements.Where(a => ids.Contains(a.UserId) && keys.Contains(a.AchievementKey)).Select(a => new { a.UserId, a.AchievementKey }).ToListAsync(ct))
+            .Select(a => (a.UserId, a.AchievementKey)).ToHashSet();
+        var metrics = await MetricsAsync(ids, ct, defs.Select(d => d.Metric).ToHashSet());
+        var earned = ids.SelectMany(u => defs.Where(d => !done.Contains((u, d.Key)) && metrics[u][d.Metric] >= d.Target)
+            .Select(d => new AchievementUnlocked(u, d.Key, d.Name, d.Description))).ToList();
+        if (earned.Count == 0) return earned;
+        var now = _time.GetUtcNow().UtcDateTime;
+        var rows = earned.Select(a => new UserAchievement { UserId = a.UserId, AchievementKey = a.Key, CompletedAt = now }).ToList();
+        _db.UserAchievements.AddRange(rows);
         try
         {
+            // Inside a caller's transaction EF saves behind a savepoint, so a clash rolls back only these rows.
             await _db.SaveChangesAsync(ct);
         }
         catch (DbUpdateException)
         {
             // Another request recorded the same achievement first.
-            foreach (var e in _db.ChangeTracker.Entries<UserAchievement>().Where(e => e.State == EntityState.Added).ToList()) e.State = EntityState.Detached;
-            return;
+            foreach (var r in rows) _db.Entry(r).State = EntityState.Detached;
+            return Array.Empty<AchievementUnlocked>();
         }
-        foreach (var d in earned)
-            await _notifications.NotifyAsync(userId, "Achievement", $"Achievement unlocked: {d.Name}", d.Description, "/dashboard", ct: ct);
+        return earned;
     }
 
     public async Task RevokeUnearnedAsync(Guid userId, IReadOnlyCollection<string> keys, CancellationToken ct = default)
     {
-        var defs = await _db.AchievementDefinitions.AsNoTracking().Where(d => keys.Contains(d.Key)).ToListAsync(ct);
+        var defs = (await DefinitionsAsync(ct)).Where(d => keys.Contains(d.Key)).ToList();
         if (defs.Count == 0) return;
-        var metrics = await MetricsAsync(userId, ct);
+        var metrics = (await MetricsAsync(new List<Guid> { userId }, ct, defs.Select(d => d.Metric).ToHashSet()))[userId];
         var lost = defs.Where(d => metrics[d.Metric] < d.Target).Select(d => d.Key).ToList();
         if (lost.Count == 0) return;
         await _db.UserAchievements.Where(a => a.UserId == userId && lost.Contains(a.AchievementKey)).ExecuteDeleteAsync(ct);
     }
 
-    private async Task<Dictionary<AchievementMetric, int>> MetricsAsync(Guid userId, CancellationToken ct)
+    /// <summary>
+    /// Metrics for a set of users in at most four queries (results, registrations, referrals, placements); only the
+    /// queries behind <paramref name="needed"/> run (all when null). Metrics not asked for read as 0.
+    /// </summary>
+    private async Task<Dictionary<Guid, Dictionary<AchievementMetric, int>>> MetricsAsync(List<Guid> ids, CancellationToken ct, IReadOnlySet<AchievementMetric>? needed = null)
     {
-        var matches = await CompeteQueries.LiveMatches(_db).Where(m => m.PlayerAId == userId || m.PlayerBId == userId)
-            .Select(m => new { m.WinnerId, m.PlayedAt }).ToListAsync(ct);
-        var played = matches.Count;
-        var won = matches.Count(m => m.WinnerId == userId);
-        var streak = Streaks.Compute(matches.Select(m => Streaks.LagosDay(m.PlayedAt)), Streaks.LagosDay(_time.GetUtcNow().UtcDateTime));
-        return new Dictionary<AchievementMetric, int>
+        bool Needs(params AchievementMetric[] m) => needed is null || m.Any(needed.Contains);
+        var matches = Needs(AchievementMetric.MatchesPlayed, AchievementMetric.MatchesWon, AchievementMetric.StreakDays)
+            ? (await CompeteQueries.LiveMatches(_db).Where(m => ids.Contains(m.PlayerAId) || ids.Contains(m.PlayerBId))
+                .Select(m => new { m.PlayerAId, m.PlayerBId, m.WinnerId, m.PlayedAt }).ToListAsync(ct))
+                .Select(m => (m.PlayerAId, m.PlayerBId, m.WinnerId, m.PlayedAt)).ToList()
+            : new List<(Guid PlayerAId, Guid PlayerBId, Guid WinnerId, DateTime PlayedAt)>();
+        var joined = Needs(AchievementMetric.TournamentsJoined)
+            ? await _db.TournamentRegistrations.Where(r => ids.Contains(r.UserId)).GroupBy(r => r.UserId)
+                .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct)
+            : new Dictionary<Guid, int>();
+        var referrals = Needs(AchievementMetric.Referrals)
+            ? await _db.Referrals.Where(r => ids.Contains(r.ReferrerUserId) && r.ConvertedAt != null).GroupBy(r => r.ReferrerUserId)
+                .Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct)
+            : new Dictionary<Guid, int>();
+        var placements = Needs(AchievementMetric.TournamentPodiums, AchievementMetric.TournamentWins, AchievementMetric.FoundersCupWins)
+            ? (await _db.TournamentPlacements.Where(p => ids.Contains(p.UserId))
+                .Select(p => new { p.UserId, p.Place, Title = _db.Tournaments.Where(t => t.Id == p.TournamentId).Select(t => t.Title).FirstOrDefault() })
+                .ToListAsync(ct)).Select(p => (p.UserId, p.Place, p.Title)).ToList()
+            : new List<(Guid UserId, int Place, string? Title)>();
+        var today = Streaks.LagosDay(_time.GetUtcNow().UtcDateTime);
+        var result = new Dictionary<Guid, Dictionary<AchievementMetric, int>>();
+        foreach (var id in ids)
         {
-            [AchievementMetric.MatchesPlayed] = played,
-            [AchievementMetric.MatchesWon] = won,
-            [AchievementMetric.StreakDays] = streak.Longest,
-            [AchievementMetric.TournamentsJoined] = await _db.TournamentRegistrations.CountAsync(r => r.UserId == userId, ct),
-            [AchievementMetric.Referrals] = await _db.Referrals.CountAsync(r => r.ReferrerUserId == userId && r.ConvertedAt != null, ct),
-            [AchievementMetric.TournamentPodiums] = await _db.TournamentPlacements.CountAsync(p => p.UserId == userId, ct),
-            [AchievementMetric.TournamentWins] = await _db.TournamentPlacements.CountAsync(p => p.UserId == userId && p.Place == 1, ct),
-            [AchievementMetric.FoundersCupWins] = await _db.TournamentPlacements.Where(p => p.UserId == userId && p.Place == 1)
-                .Join(_db.Tournaments, p => p.TournamentId, t => t.Id, (p, t) => t.Title).CountAsync(title => title.Contains(TournamentPlacement.FoundersCupTitle), ct),
-        };
+            var mine = matches.Where(m => m.PlayerAId == id || m.PlayerBId == id).ToList();
+            var streak = Streaks.Compute(mine.Select(m => Streaks.LagosDay(m.PlayedAt)), today);
+            var placed = placements.Where(p => p.UserId == id).ToList();
+            result[id] = new Dictionary<AchievementMetric, int>
+            {
+                [AchievementMetric.MatchesPlayed] = mine.Count,
+                [AchievementMetric.MatchesWon] = mine.Count(m => m.WinnerId == id),
+                [AchievementMetric.StreakDays] = streak.Longest,
+                [AchievementMetric.TournamentsJoined] = joined.GetValueOrDefault(id),
+                [AchievementMetric.Referrals] = referrals.GetValueOrDefault(id),
+                [AchievementMetric.TournamentPodiums] = placed.Count,
+                [AchievementMetric.TournamentWins] = placed.Count(p => p.Place == 1),
+                // Matches the database collation (case-insensitive), as the single-user query did.
+                [AchievementMetric.FoundersCupWins] = placed.Count(p => p.Place == 1 && p.Title is not null && p.Title.Contains(TournamentPlacement.FoundersCupTitle, StringComparison.OrdinalIgnoreCase)),
+            };
+        }
+        return result;
     }
+}
+
+/// <summary>Notification for an achievement recorded inside another module's transaction (sent after its commit).</summary>
+public sealed class AchievementUnlockedHandler : IDomainEventHandler<AchievementUnlocked>
+{
+    private readonly INotificationService _notifications;
+
+    public AchievementUnlockedHandler(INotificationService notifications) => _notifications = notifications;
+
+    public Task HandleAsync(AchievementUnlocked e, CancellationToken ct = default) => NotifyAsync(_notifications, e, ct);
+
+    public static Task NotifyAsync(INotificationService notifications, AchievementUnlocked a, CancellationToken ct)
+        => notifications.NotifyAsync(a.UserId, "Achievement", $"Achievement unlocked: {a.Name}", a.Description, "/dashboard", ct: ct);
 }
 
 /// <summary>Shared Compete queries: rating history excluding reversed matches and the reversals themselves.</summary>

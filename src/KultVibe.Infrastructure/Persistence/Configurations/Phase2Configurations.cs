@@ -80,6 +80,20 @@ public class TournamentConfiguration : IEntityTypeConfiguration<Tournament>
         // One featured tournament at a time, enforced by the database as well as the service.
         builder.HasIndex(t => t.IsFeatured).IsUnique().HasFilter("[IsFeatured] = 1").HasDatabaseName("UX_Tournaments_Featured");
         builder.ToTable(t => t.HasCheckConstraint("CK_Tournaments_Capacity", "[RegisteredCount] >= 0 AND [RegisteredCount] <= [Capacity]"));
+        // Prompt 6 (tournament engine): defaults keep rows written before it valid.
+        builder.Ignore(t => t.Stage);
+        builder.Property(t => t.EntryType).HasConversion<string>().HasMaxLength(10).HasDefaultValue(EntryType.Solo);
+        builder.Property(t => t.TeamSize).HasDefaultValue(1);
+        builder.Property(t => t.CheckInWindowMinutes).HasDefaultValue(30);
+        builder.Property(t => t.ResponseWindowMinutes).HasDefaultValue(30);
+        builder.Property(t => t.NoShowWindowMinutes).HasDefaultValue(15);
+        // No model default for BracketReset: a "true" default would make EF drop an explicit false. The
+        // migration sets the column default for existing rows instead.
+        builder.Property(t => t.GroupSize).HasDefaultValue(4);
+        builder.Property(t => t.GroupAdvance).HasDefaultValue(2);
+        builder.Property(t => t.CancelReason).HasMaxLength(300);
+        builder.HasIndex(t => t.OrganisationId);
+        builder.HasOne<Organisation>().WithMany().HasForeignKey(t => t.OrganisationId).OnDelete(DeleteBehavior.Restrict);
     }
 }
 

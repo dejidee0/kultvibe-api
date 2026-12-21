@@ -24,6 +24,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Prompt 6 H: placeholder examples never reach a server, and host-only settings files on this machine
+         are never copied into a publish (each host keeps its own; Web Deploy also skips them). -->
+    <Content Update="appsettings.*.example.json" CopyToPublishDirectory="Never" />
+    <Content Update="appsettings.Development.json;appsettings.Production.json;appsettings.Staging.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\KultVibe.Application\KultVibe.Application.csproj" />
     <ProjectReference Include="..\KultVibe.Infrastructure\KultVibe.Infrastructure.csproj" />
     <ProjectReference Include="..\KultVibe.Shared\KultVibe.Shared.csproj" />

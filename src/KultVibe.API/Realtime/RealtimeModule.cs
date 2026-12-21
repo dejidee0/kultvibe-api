@@ -13,23 +13,66 @@ using System.Threading.RateLimiting;
 namespace KultVibe.API.Realtime;
 
 /// <summary>
-/// /hubs/kultvibe. A signed-in connection joins only its own group, user:{id}. Clients cannot call
-/// anything; the server pushes NotificationReceived and MatchConfirmed.
+/// /hubs/kultvibe. A signed-in connection joins its own group, user:{id}. Prompt 6 adds groups the client
+/// asks to join (tournament:{id}, match:{id}, referees, dispute:{id}); every join is checked on the server
+/// and a refused join returns false. The server pushes; clients send nothing else.
 /// </summary>
 [Authorize(Policy = KultVibe.API.Auth.AuthPolicies.SignedIn)]
 public sealed class KultVibeHub : Hub
 {
     public const string Path = "/hubs/kultvibe";
-    public static string UserGroup(Guid userId) => $"user:{userId:D}";
+    public static string UserGroup(Guid userId) => RealtimeGroups.User(userId);
+
+    private readonly KultVibe.Infrastructure.Compete.Engine.RealtimeAccess _access;
+    private readonly IAuthorizationService _authorization;
+
+    public KultVibeHub(KultVibe.Infrastructure.Compete.Engine.RealtimeAccess access, IAuthorizationService authorization)
+    {
+        _access = access; _authorization = authorization;
+    }
+
+    private Guid? UserId => Guid.TryParse(Context.User?.FindFirst("sub")?.Value, out var id) ? id : null;
 
     public override async Task OnConnectedAsync()
     {
-        if (Guid.TryParse(Context.User?.FindFirst("sub")?.Value, out var id))
+        if (UserId is { } id)
             await Groups.AddToGroupAsync(Context.ConnectionId, UserGroup(id));
         else
             Context.Abort();
         await base.OnConnectedAsync();
     }
+
+    private async Task<bool> JoinAsync(string group, Func<Guid, Task<bool>> allowed)
+    {
+        if (UserId is not { } id || !await allowed(id)) return false;
+        await Groups.AddToGroupAsync(Context.ConnectionId, group);
+        return true;
+    }
+
+    public Task<bool> JoinTournament(Guid tournamentId)
+        => JoinAsync(RealtimeGroups.Tournament(tournamentId), id => _access.CanJoinTournamentAsync(id, tournamentId, Context.ConnectionAborted));
+
+    public Task LeaveTournament(Guid tournamentId) => Groups.RemoveFromGroupAsync(Context.ConnectionId, RealtimeGroups.Tournament(tournamentId));
+
+    public Task<bool> JoinMatch(Guid matchId)
+        => JoinAsync(RealtimeGroups.Match(matchId), id => _access.CanJoinMatchAsync(id, matchId, Context.ConnectionAborted));
+
+    public Task LeaveMatch(Guid matchId) => Groups.RemoveFromGroupAsync(Context.ConnectionId, RealtimeGroups.Match(matchId));
+
+    /// <summary>Referee policy (role and fresh MFA in the token) and the role in the database.</summary>
+    public Task<bool> JoinReferees()
+        => JoinAsync(RealtimeGroups.Referees, async id =>
+            (await _authorization.AuthorizeAsync(Context.User!, KultVibe.API.Auth.AuthPolicies.Referee)).Succeeded
+            && await _access.CanJoinRefereesAsync(id, Context.ConnectionAborted));
+
+    public Task LeaveReferees() => Groups.RemoveFromGroupAsync(Context.ConnectionId, RealtimeGroups.Referees);
+
+    public Task<bool> JoinDispute(Guid disputeId)
+        => JoinAsync(RealtimeGroups.Dispute(disputeId), async id =>
+            (await _authorization.AuthorizeAsync(Context.User!, KultVibe.API.Auth.AuthPolicies.Referee)).Succeeded
+            && await _access.CanJoinDisputeAsync(id, disputeId, Context.ConnectionAborted));
+
+    public Task LeaveDispute(Guid disputeId) => Groups.RemoveFromGroupAsync(Context.ConnectionId, RealtimeGroups.Dispute(disputeId));
 }
 
 public sealed class SignalRRealtimePublisher : IRealtimePublisher
@@ -39,6 +82,55 @@ public sealed class SignalRRealtimePublisher : IRealtimePublisher
 
     public Task ToUserAsync(Guid userId, string method, object payload, CancellationToken ct = default)
         => _hub.Clients.Group(KultVibeHub.UserGroup(userId)).SendAsync(method, payload, ct);
+
+    public Task ToGroupAsync(string group, string method, object payload, CancellationToken ct = default)
+        => _hub.Clients.Group(group).SendAsync(method, payload, ct);
+}
+
+/// <summary>Delivers tournament engine events (notifications, emails, realtime) after the change commits.</summary>
+public sealed class EngineEventDispatcherService : BackgroundService
+{
+    private readonly KultVibe.Infrastructure.Compete.Engine.EngineEventQueue _queue;
+    private readonly IServiceScopeFactory _scopes;
+    private readonly ILogger<EngineEventDispatcherService> _logger;
+
+    public EngineEventDispatcherService(KultVibe.Infrastructure.Compete.Engine.EngineEventQueue queue, IServiceScopeFactory scopes, ILogger<EngineEventDispatcherService> logger)
+    {
+        _queue = queue; _scopes = scopes; _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await _queue.RunAsync(_scopes, _logger, stoppingToken); }
+        catch (OperationCanceledException) { }
+    }
+}
+
+/// <summary>Every minute: the tournament engine's timers (registration, check-in, response and no-show windows, dispute SLA).</summary>
+public sealed class TournamentClockService : BackgroundService
+{
+    private readonly IServiceScopeFactory _scopes;
+    private readonly ILogger<TournamentClockService> _logger;
+
+    public TournamentClockService(IServiceScopeFactory scopes, ILogger<TournamentClockService> logger)
+    {
+        _scopes = scopes; _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken); } catch (OperationCanceledException) { return; }
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = _scopes.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<KultVibe.Infrastructure.Compete.Engine.TournamentClock>().RunOnceAsync(stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException) { _logger.LogError(ex, "Tournament clock failed"); }
+            try { await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken); } catch (OperationCanceledException) { return; }
+        }
+    }
 }
 
 /// <summary>Every 15 minutes: remind registered players (in-app and email) about tournaments starting within 24 hours.</summary>
@@ -73,7 +165,7 @@ public sealed class TournamentReminderService : BackgroundService
         var due = await db.TournamentRegistrations
             .Join(db.Tournaments, r => r.TournamentId, t => t.Id, (r, t) => new { R = r, T = t })
             .Where(x => x.R.ReminderSentAt == null && x.T.StartsAt > now && x.T.StartsAt <= now.AddHours(24)
-                        && (x.T.Status == TournamentStatus.Open || x.T.Status == TournamentStatus.InProgress))
+                        && TournamentLifecycle.Active.Contains(x.T.Status))
             .Take(200).ToListAsync(ct);
         foreach (var x in due)
         {
@@ -96,6 +188,10 @@ public static class RealtimeModule
         services.AddSingleton<IRealtimePublisher, SignalRRealtimePublisher>();
         if (builder.Configuration.GetValue("Jobs:TournamentReminders", true))
             services.AddHostedService<TournamentReminderService>();
+        if (builder.Configuration.GetValue("Jobs:TournamentClock", true))
+            services.AddHostedService<TournamentClockService>();
+        if (builder.Configuration.GetValue("Engine:BackgroundEvents", true))
+            services.AddHostedService<EngineEventDispatcherService>();
 
         // Development only, same switch as the auth codes: write match-result and reminder emails
         // to the log instead of sending them through Brevo.

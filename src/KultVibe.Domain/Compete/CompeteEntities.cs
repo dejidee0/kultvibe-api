@@ -39,14 +39,31 @@ public enum TournamentFormat
     RoundRobin = 3,
     Swiss = 4,
     League = 5,
+    /// <summary>Round-robin groups, then a single-elimination playoff (Prompt 6).</summary>
+    GroupStage = 6,
 }
 
+/// <summary>
+/// Stored as strings. "Open" is the Published stage (registration open) and "InProgress" is Live: the
+/// names stay because rows written before Prompt 6 hold them. <see cref="TournamentLifecycle"/> maps
+/// them to the stage names the API shows.
+/// </summary>
 public enum TournamentStatus
 {
     Open = 1,
     InProgress = 2,
     Completed = 3,
     Cancelled = 4,
+    Draft = 5,
+    RegistrationClosed = 6,
+    CheckIn = 7,
+}
+
+public enum EntryType
+{
+    Solo = 1,
+    /// <summary>Four players from one team; only the captain registers, checks in and submits.</summary>
+    Squad = 2,
 }
 
 /// <summary>A tournament created by an admin. Registration is free in Phase 2; the prize is text only.</summary>
@@ -73,7 +90,7 @@ public class Tournament : BaseEntity
     /// <summary>Mobile, Console or PC.</summary>
     public string? Platform { get; set; }
     public DateTime? CheckInAt { get; set; }
-    /// <summary>Prize lines as typed, one per line ("1st: ₦50,000").</summary>
+    /// <summary>Prize lines as typed, one per line ("1st: ₦500,000").</summary>
     public string? PrizeBreakdown { get; set; }
     /// <summary>WhatsApp or Discord group. Only registered players and admins see it.</summary>
     public string? CommunityLink { get; set; }
@@ -81,6 +98,37 @@ public class Tournament : BaseEntity
     public string? SponsorLogoPublicId { get; set; }
     /// <summary>At most one tournament is featured (filtered unique index); the homepage banner shows it.</summary>
     public bool IsFeatured { get; set; }
+
+    // Tournament engine (Prompt 6). All nullable or defaulted: additive.
+    /// <summary>The organisation running it. Tournaments created before Prompt 6 belong to KultVibe.</summary>
+    public Guid? OrganisationId { get; set; }
+    public EntryType EntryType { get; set; } = EntryType.Solo;
+    /// <summary>1 for solo, 4 for squads.</summary>
+    public int TeamSize { get; set; } = 1;
+    /// <summary>Check-in opens this long before the start and closes at the start.</summary>
+    public int CheckInWindowMinutes { get; set; } = 30;
+    /// <summary>After one side submits, the other has this long to submit or dispute.</summary>
+    public int ResponseWindowMinutes { get; set; } = 30;
+    /// <summary>After a match is ready, both sides have this long to report ready or submit.</summary>
+    public int NoShowWindowMinutes { get; set; } = 15;
+    /// <summary>Double elimination: a second grand final when the losers-bracket side wins the first.</summary>
+    public bool BracketReset { get; set; } = true;
+    /// <summary>Group stage: players per group and how many advance from each group.</summary>
+    public int GroupSize { get; set; } = 4;
+    public int GroupAdvance { get; set; } = 2;
+    /// <summary>Random seed used to break equal-ELO ties, stored so the bracket can be rebuilt identically.</summary>
+    public int? BracketSeed { get; set; }
+    public DateTime? PublishedAt { get; set; }
+    public DateTime? LiveAt { get; set; }
+    public DateTime? CompletedAt { get; set; }
+    public DateTime? CancelledAt { get; set; }
+    public string? CancelReason { get; set; }
+    public Guid? ChampionEntryId { get; set; }
+    /// <summary>Manual "prize paid" mark (no money moves until Prompt 7).</summary>
+    public DateTime? PrizePaidAt { get; set; }
+    public Guid? PrizePaidByUserId { get; set; }
+
+    public TournamentStage Stage => TournamentLifecycle.StageOf(Status);
 
     public bool RegistrationOpen(DateTime now)
         => Status == TournamentStatus.Open && now < RegistrationDeadline && RegisteredCount < Capacity;
@@ -132,4 +180,5 @@ public class Match
 }
 
 /// <summary>Raised when a result is recorded. Notifications and achievements subscribe.</summary>
-public sealed record MatchConfirmed(Guid MatchId, string Game, Guid WinnerId, Guid LoserId, int WinnerDelta, int LoserDelta, Guid? TournamentId, bool IsReversal);
+/// <param name="FromEngine">Raised by the tournament engine, which sends its own match-card notifications.</param>
+public sealed record MatchConfirmed(Guid MatchId, string Game, Guid WinnerId, Guid LoserId, int WinnerDelta, int LoserDelta, Guid? TournamentId, bool IsReversal, bool FromEngine = false);

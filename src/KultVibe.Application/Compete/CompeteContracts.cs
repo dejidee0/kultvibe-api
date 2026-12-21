@@ -121,7 +121,7 @@ public sealed class TournamentFilter
 {
     public string? Game { get; init; }
     public string? Format { get; init; }
-    /// <summary>open, upcoming (open or in progress), completed, all. Default upcoming.</summary>
+    /// <summary>open, upcoming (published, registration closed, check-in or live), live, completed, all. Default upcoming.</summary>
     public string? Status { get; init; }
     public string? City { get; init; }
     public int Page { get; init; } = 1;
@@ -150,6 +150,20 @@ public sealed class TournamentListItemDto
     public string? SponsorLogoUrl { get; init; }
     public bool IsFeatured { get; init; }
     public int SpotsLeft { get; init; }
+    // Prompt 6 (tournament engine), additive.
+    /// <summary>Draft, Published, RegistrationClosed, CheckIn, Live, Completed or Cancelled.</summary>
+    public string Stage { get; init; } = string.Empty;
+    public string? OrganisationName { get; init; }
+    public string? OrganisationSlug { get; init; }
+    /// <summary>Solo or Squad.</summary>
+    public string EntryType { get; init; } = "Solo";
+    public int TeamSize { get; init; } = 1;
+    public int CheckInWindowMinutes { get; init; }
+    public int ResponseWindowMinutes { get; init; }
+    /// <summary>When check-in opens (start minus the check-in window).</summary>
+    public DateTime CheckInOpensAt { get; init; }
+    public string? ChampionName { get; init; }
+    public bool PrizePaid { get; init; }
 }
 
 public sealed class TournamentDetailDto
@@ -176,7 +190,7 @@ public sealed class TournamentDetailDto
     public MatchSummaryDto[] Matches { get; init; } = Array.Empty<MatchSummaryDto>();
     public string? Platform { get; init; }
     public DateTime? CheckInAt { get; init; }
-    /// <summary>Prize lines ("1st: ₦50,000").</summary>
+    /// <summary>Prize lines ("1st: ₦500,000").</summary>
     public string[] PrizeBreakdown { get; init; } = Array.Empty<string>();
     /// <summary>Group link: only for registered players and admins, null for everyone else.</summary>
     public string? CommunityLink { get; init; }
@@ -187,6 +201,29 @@ public sealed class TournamentDetailDto
     public int SpotsLeft { get; init; }
     /// <summary>1st, 2nd and 3rd once an admin marks the winners; empty before.</summary>
     public TournamentPlacementDto[] Placements { get; init; } = Array.Empty<TournamentPlacementDto>();
+    // Prompt 6 (tournament engine), additive.
+    /// <summary>Draft, Published, RegistrationClosed, CheckIn, Live, Completed or Cancelled.</summary>
+    public string Stage { get; init; } = string.Empty;
+    public string? OrganisationName { get; init; }
+    public string? OrganisationSlug { get; init; }
+    /// <summary>Solo or Squad.</summary>
+    public string EntryType { get; init; } = "Solo";
+    public int TeamSize { get; init; } = 1;
+    public int CheckInWindowMinutes { get; init; }
+    public int ResponseWindowMinutes { get; init; }
+    public int NoShowWindowMinutes { get; init; }
+    public bool BracketReset { get; init; }
+    public int GroupSize { get; init; }
+    public int GroupAdvance { get; init; }
+    /// <summary>When check-in opens (start minus the check-in window).</summary>
+    public DateTime CheckInOpensAt { get; init; }
+    public string? ChampionName { get; init; }
+    public bool PrizePaid { get; init; }
+    /// <summary>The signed-in viewer's entry (solo or their squad), or null.</summary>
+    public EntryRefDto? MyEntry { get; init; }
+    /// <summary>True while check-in is open and the viewer (solo player or squad captain) has not checked in.</summary>
+    public bool CanCheckIn { get; init; }
+    public int CheckedInCount { get; init; }
 }
 
 public sealed class SaveTournamentRequest
@@ -256,6 +293,13 @@ public sealed class MyTournamentDto
 {
     public TournamentListItemDto Tournament { get; init; } = new();
     public DateTime RegisteredAt { get; init; }
+    // Prompt 6, additive.
+    public Guid? EntryId { get; init; }
+    public string? EntryStatus { get; init; }
+    public bool CheckedIn { get; init; }
+    /// <summary>Check-in is open now and this player (solo, or squad captain) can check in.</summary>
+    public bool CanCheckIn { get; init; }
+    public MyMatchDto? NextMatch { get; init; }
 }
 
 public interface ITournamentService
@@ -263,6 +307,8 @@ public interface ITournamentService
     Task<PagedResult<TournamentListItemDto>> ListAsync(TournamentFilter filter, CancellationToken ct = default);
     Task<TournamentDetailDto> GetAsync(Guid id, Guid? viewerId, CancellationToken ct = default);
     Task<TournamentDetailDto> RegisterAsync(Guid id, Guid userId, CancellationToken ct = default);
+    /// <summary>Prompt 6: squads register with a team (the captain picks the players).</summary>
+    Task<TournamentDetailDto> RegisterEntryAsync(Guid id, Guid userId, RegisterEntryRequest? request, CancellationToken ct = default);
     Task WithdrawAsync(Guid id, Guid userId, CancellationToken ct = default);
     Task<MyTournamentDto[]> ForUserAsync(Guid userId, CancellationToken ct = default);
     Task<TournamentDetailDto> CreateAsync(SaveTournamentRequest request, AdminActor actor, CancellationToken ct = default);

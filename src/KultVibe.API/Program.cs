@@ -192,6 +192,11 @@ using (var scope = app.Services.CreateScope())
     // E1: encrypt any phone numbers and OAuth ids stored before field encryption (no-op afterwards).
     await KultVibe.Infrastructure.Identity.FieldEncryptionBackfill.RunAsync(db,
         scope.ServiceProvider.GetRequiredService<KultVibe.Application.Identity.IFieldProtector>(), app.Logger);
+    // Prompt 6 E: sample players, organisations and tournaments on staging only. The seeder itself refuses
+    // Production and does nothing in any environment other than exactly "Staging".
+    if (app.Environment.IsEnvironment(KultVibe.Infrastructure.Persistence.StagingSeeder.EnvironmentName))
+        await KultVibe.Infrastructure.Persistence.StagingSeeder.RunAsync(db, app.Environment.EnvironmentName,
+            scope.ServiceProvider.GetRequiredService<TimeProvider>(), app.Logger);
 }
 
 // ---- Middleware pipeline ----

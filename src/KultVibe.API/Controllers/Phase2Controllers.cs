@@ -523,6 +523,18 @@ public class AdminPhase2Controller : ControllerBase
     public async Task<IActionResult> SaveSecuritySettings([FromBody] KultVibe.Application.Admin.UpdateSecuritySettingsRequest request, [FromServices] KultVibe.Application.Admin.ISecuritySettings settings, CancellationToken ct)
         => Ok(ApiResponse<KultVibe.Application.Admin.SecuritySettingsDto>.SuccessResponse(await settings.UpdateAsync(request, this.Actor(), ct), "Saved"));
 
+    /// <summary>Public stat block thresholds: below one, the page shows qualitative copy instead of the number.</summary>
+    [HttpGet("settings/display")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<KultVibe.Application.Admin.DisplayThresholdDto>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> DisplaySettings([FromServices] KultVibe.Application.Admin.IDisplayThresholds thresholds, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<KultVibe.Application.Admin.DisplayThresholdDto>>.SuccessResponse(await thresholds.GetAsync(ct)));
+
+    [HttpPut("settings/display")]
+    [ProducesResponseType(typeof(ApiResponse<IReadOnlyList<KultVibe.Application.Admin.DisplayThresholdDto>>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object?>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> SaveDisplaySettings([FromBody] KultVibe.Application.Admin.SaveDisplayThresholdsRequest request, [FromServices] KultVibe.Application.Admin.IDisplayThresholds thresholds, CancellationToken ct)
+        => Ok(ApiResponse<IReadOnlyList<KultVibe.Application.Admin.DisplayThresholdDto>>.SuccessResponse(await thresholds.UpdateAsync(request, this.Actor(), ct), "Saved"));
+
     [HttpGet("audit")]
     [ProducesResponseType(typeof(ApiResponse<PagedResult<AuditLogDto>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Audit([FromServices] IAdminService admin, [FromQuery] int page = 1, [FromQuery] int pageSize = 50, CancellationToken ct = default)
@@ -550,9 +562,11 @@ public class PublicConfigController : ControllerBase
     [EnableRateLimiting(RateLimitPolicies.PublicRead)]
     [ResponseCache(Duration = 30, Location = ResponseCacheLocation.Any)]
     [ProducesResponseType(typeof(ApiResponse<PublicConfigDto>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> Config([FromServices] IAccountsAccess access, [FromServices] Microsoft.Extensions.Options.IOptions<AccountFeatures> features, CancellationToken ct)
+    public async Task<IActionResult> Config([FromServices] IAccountsAccess access, [FromServices] Microsoft.Extensions.Options.IOptions<AccountFeatures> features,
+        [FromServices] KultVibe.Application.Compete.IFormatFlags formats, [FromServices] KultVibe.Application.Admin.IDisplayThresholds thresholds, CancellationToken ct)
     {
         var mode = await access.GetModeAsync(ct);
+        var stat = await thresholds.ValuesAsync(ct);
         var f = features.Value;
         var turnstile = HttpContext.RequestServices.GetRequiredService<IConfiguration>().GetValue<bool>("Features:Turnstile");
         return Ok(ApiResponse<PublicConfigDto>.SuccessResponse(new PublicConfigDto
@@ -562,6 +576,8 @@ public class PublicConfigController : ControllerBase
             Turnstile = turnstile,
             OAuthGoogle = mode == AccountsMode.Open && f.OAuthGoogle,
             OAuthDiscord = mode == AccountsMode.Open && f.OAuthDiscord,
+            EnabledFormats = formats.Enabled(),
+            StatThresholds = new Dictionary<string, int>(stat),
         }));
     }
 }

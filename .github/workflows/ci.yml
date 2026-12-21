@@ -93,3 +93,90 @@ jobs:
           pipx run "semgrep==${SEMGREP_VERSION}" scan --metrics=off --error \
             --config p/owasp-top-ten --config p/csharp --config p/secrets \
             --exclude "src/KultVibe.Infrastructure/Migrations" .
+
+  # Prompt 6 E: a push to dev that passes every check above deploys the API to staging
+  # (https://staging-api.kultvibe.com, with its own database; ASPNETCORE_ENVIRONMENT=Staging). The staging
+  # Web Deploy publish profile lives in the KV_STAGING_PUBLISH_PROFILE secret (the profile XML, parsed in
+  # memory; nothing is written to disk). Until the owner creates the staging site and adds that secret,
+  # the job reports that staging is not set up and succeeds without deploying.
+  deploy-staging:
+    name: deploy to staging
+    needs: [build-test, secrets-and-sast]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    concurrency:
+      group: staging-deploy
+      cancel-in-progress: false
+    env:
+      STAGING_API_URL: ${{ vars.KV_STAGING_API_URL || 'https://staging-api.kultvibe.com' }}
+    steps:
+      - name: Check that staging is set up
+        id: gate
+        shell: pwsh
+        env:
+          KV_STAGING_PUBLISH_PROFILE: ${{ secrets.KV_STAGING_PUBLISH_PROFILE }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:KV_STAGING_PUBLISH_PROFILE)) {
+            Write-Host "::notice title=Staging not set up::The KV_STAGING_PUBLISH_PROFILE secret is missing. Nothing was deployed."
+            "ready=false" >> $env:GITHUB_OUTPUT
+          } else { "ready=true" >> $env:GITHUB_OUTPUT }
+
+      - if: steps.gate.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.gate.outputs.ready == 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish (Release, Staging environment in web.config)
+        if: steps.gate.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          dotnet restore --locked-mode
+          dotnet publish src/KultVibe.API -c Release --no-restore -o publish -p:EnvironmentName=Staging
+          if ($LASTEXITCODE -ne 0) { throw "Publish failed" }
+          # Only the shared defaults ship; host settings (Production, Staging) and *.example.json never do.
+          $extra = Get-ChildItem publish -Filter "appsettings*.json" | Where-Object Name -ne "appsettings.json"
+          if ($extra) { throw "Unexpected settings files in the publish output: $($extra.Name -join ', ')" }
+
+      - name: Web Deploy to staging (dry run, then sync)
+        if: steps.gate.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          KV_STAGING_PUBLISH_PROFILE: ${{ secrets.KV_STAGING_PUBLISH_PROFILE }}
+        run: |
+          $msdeploy = "C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe"
+          if (-not (Test-Path $msdeploy)) { choco install webdeploy -y --no-progress | Out-Null }
+          if (-not (Test-Path $msdeploy)) { throw "Web Deploy is not available on this runner" }
+          $profile = ([xml]$env:KV_STAGING_PUBLISH_PROFILE).publishData.publishProfile | Where-Object publishMethod -eq 'MSDeploy' | Select-Object -First 1
+          if (-not $profile) { throw "KV_STAGING_PUBLISH_PROFILE has no MSDeploy profile" }
+          $site = $profile.msdeploySite
+          $server = $profile.publishUrl -replace '^https?://', '' -replace '[:/].*$', ''
+          $dest = "contentPath=`"$site`",computerName=`"https://${server}:8172/msdeploy.axd?site=$site`",userName=`"$($profile.userName)`",password=`"$($profile.userPWD)`",authType=Basic"
+          $deployArgs = @(
+            '-verb:sync', "-source:contentPath=`"$((Resolve-Path publish).Path)`"", "-dest:$dest", '-allowUntrusted',
+            '-enableRule:DoNotDeleteRule', '-enableRule:AppOffline',
+            '-skip:objectName=filePath,absolutePath=appsettings\.(Production|Staging)\.json$',
+            '-skip:objectName=dirPath,absolutePath=\App_Data$',
+            '-skip:objectName=dirPath,absolutePath=\logs$',
+            '-skip:objectName=dirPath,absolutePath=\\.well-known$'
+          )
+          # Output stays summarised: the full log is not needed and never shows the profile.
+          & $msdeploy @deployArgs -whatif | Select-String -Pattern '^Total changes' | ForEach-Object { "dry run: $_" }
+          if ($LASTEXITCODE -ne 0) { throw "Web Deploy dry run failed ($LASTEXITCODE)" }
+          & $msdeploy @deployArgs | Select-String -Pattern '^Total changes'
+          if ($LASTEXITCODE -ne 0) { throw "Web Deploy failed ($LASTEXITCODE)" }
+
+      - name: Readiness check
+        if: steps.gate.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 12; $i++) {
+            try {
+              $r = Invoke-WebRequest "$env:STAGING_API_URL/api/health/ready" -UseBasicParsing -TimeoutSec 20
+              if ($r.StatusCode -eq 200) { Write-Host "Staging is ready"; exit 0 }
+            } catch { Write-Host "attempt ${i}: not ready yet" }
+            Start-Sleep -Seconds 10
+          }
+          throw "Staging did not report ready"
